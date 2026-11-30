@@ -1,0 +1,68 @@
+{% extends "core/base.html" %}
+{% block content %}
+<div class="mb-6">
+  <h2 class="text-2xl font-bold">Android Companion App Connection & SIM Settings</h2>
+  <p class="text-sm text-slate-400">Switch between Local Wi-Fi, USB Cable, or Remote Cloudflare Tunnel anytime in the Android App.</p>
+</div>
+
+<div class="bg-slate-900 border border-emerald-500/30 rounded-xl p-6 mb-8 grid grid-cols-1 md:grid-cols-3 gap-4">
+  <div class="p-4 rounded-lg bg-slate-950 border border-slate-800">
+    <span class="text-xs font-bold text-emerald-400 uppercase">Mode 1: Local Wi-Fi (Fastest)</span>
+    <p class="text-xs text-slate-400 mt-1">Phone & PC on same Wi-Fi/Hotspot. Enter this Server URL in the Android app:</p>
+    <code class="block mt-2 p-2 bg-slate-900 rounded text-emerald-300 text-sm font-mono">http://{{ local_ip }}:8000</code>
+  </div>
+  <div class="p-4 rounded-lg bg-slate-950 border border-slate-800">
+    <span class="text-xs font-bold text-blue-400 uppercase">Mode 2: USB Cable (Offline)</span>
+    <p class="text-xs text-slate-400 mt-1">Run <code class="text-slate-200">adb reverse tcp:8000 tcp:8000</code> on PC and select USB Mode in the app:</p>
+    <code class="block mt-2 p-2 bg-slate-900 rounded text-blue-300 text-sm font-mono">http://127.0.0.1:8000</code>
+  </div>
+  <div class="p-4 rounded-lg bg-slate-950 border border-slate-800">
+    <span class="text-xs font-bold text-purple-400 uppercase">1-Tap Pairing Code</span>
+    <p class="text-xs text-slate-400 mt-1">Use this secret in the Android app to auto-register your phone in 1 tap:</p>
+    <code class="block mt-2 p-2 bg-slate-900 rounded text-purple-300 text-sm font-mono">{{ pairing_secret }}</code>
+  </div>
+</div>
+
+<div class="space-y-4">
+  {% for d in devices %}
+    <form method="post" class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="update_device" />
+      <input type="hidden" name="device_id" value="{{ d.id }}" />
+      <div class="space-y-1">
+        <div class="flex items-center gap-3">
+          <h4 class="font-bold text-lg">{{ d.name }}</h4>
+          <span class="text-xs text-slate-400">Android {{ d.android_version|default:"â€”" }}</span>
+        </div>
+        <p class="text-xs text-slate-400 font-mono">Device Token: <span class="text-emerald-400">{{ d.device_token }}</span></p>
+        <p class="text-xs text-slate-500">Last Heartbeat: {{ d.last_seen|default:"Never" }}</p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-4">
+        <div>
+          <label class="block text-[11px] text-slate-400">Default SIM</label>
+          <select name="selected_sim_slot" class="bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-sm">
+            <option value="1" {% if d.selected_sim_slot == 1 %}selected{% endif %}>SIM 1</option>
+            <option value="2" {% if d.selected_sim_slot == 2 %}selected{% endif %}>SIM 2</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400">Send Delay (ms)</label>
+          <input type="number" name="send_delay_ms" value="{{ d.send_delay_ms }}" min="500" step="250" class="w-28 bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-sm" />
+        </div>
+        <div class="flex items-center gap-2 pt-4">
+          <input type="checkbox" name="auto_retry_unknown" {% if d.auto_retry_unknown %}checked{% endif %} />
+          <span class="text-xs text-slate-300">Auto-Recover Timed-Out</span>
+        </div>
+        <div class="pt-3">
+          <button type="submit" class="px-4 py-2 bg-emerald-500 text-slate-950 font-bold rounded-lg text-xs">Save</button>
+        </div>
+      </div>
+    </form>
+  {% empty %}
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-slate-400">
+      No devices registered yet. Open the React Native app on your phone and tap <b>1-Tap Pair Device</b>.
+    </div>
+  {% endfor %}
+</div>
+{% endblock %}

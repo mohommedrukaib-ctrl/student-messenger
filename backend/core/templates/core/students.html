@@ -1,0 +1,113 @@
+{% extends "core/base.html" %}
+{% block content %}
+<div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+  <div>
+    <h2 class="text-2xl font-bold">Students & Sri Lankan Phone Directory</h2>
+    <p class="text-sm text-slate-400">Automatically normalizes <code class="text-emerald-400">0771234567</code> to <code class="text-emerald-400">+94771234567</code> and skips duplicates.</p>
+  </div>
+  <div class="flex gap-3">
+    <a href="{% url 'export_students_csv' %}" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm font-medium">â¬‡ Export CSV</a>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+  <form method="post" class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="add_student" />
+    <h3 class="font-bold text-sm text-emerald-400 uppercase tracking-wider">+ Quick Add Student</h3>
+    <input type="text" name="full_name" placeholder="Student Full Name" required class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm" />
+    <input type="text" name="phone" placeholder="Phone (0771234567 or +9477...)" required class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm" />
+    <div class="grid grid-cols-2 gap-2">
+      <input type="text" name="class_name" placeholder="Class (e.g. 2026 A/L)" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm" />
+      <select name="group_id" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm">
+        <option value="">Optional Group...</option>
+        {% for g in groups %}
+          <option value="{{ g.id }}">{{ g.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="w-full py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-sm">Save Student</button>
+  </form>
+
+  <form method="post" action="{% url 'import_students_csv' %}" enctype="multipart/form-data" class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between">
+    {% csrf_token %}
+    <div>
+      <h3 class="font-bold text-sm text-emerald-400 uppercase tracking-wider mb-1">ðŸ“‚ 1-Click CSV Bulk Import</h3>
+      <p class="text-xs text-slate-400 mb-4">Upload a CSV with headers <code class="text-slate-200">full_name,phone,class_name</code>. Invalid numbers and duplicates are automatically cleaned.</p>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <input type="file" name="csv_file" accept=".csv" required class="text-sm text-slate-300 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-slate-800 file:text-emerald-400 hover:file:bg-slate-700" />
+        <select name="group_id" class="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm">
+          <option value="">Auto-assign group from class_name column</option>
+          {% for g in groups %}
+            <option value="{{ g.id }}">Also add all to: {{ g.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="mt-4 flex justify-end">
+      <button type="submit" class="px-5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-sm">Upload & Normalize CSV</button>
+    </div>
+  </form>
+</div>
+
+<form method="get" class="flex flex-wrap gap-3 mb-4">
+  <input type="text" name="q" value="{{ q }}" placeholder="Search name, +947..., or class..." class="flex-1 min-w-[240px] bg-slate-900 border border-slate-800 rounded-lg px-4 py-2 text-sm" />
+  <select name="class_name" class="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-sm">
+    <option value="">All Classes</option>
+    {% for c in classes %}
+      <option value="{{ c }}" {% if class_filter == c %}selected{% endif %}>{{ c }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm">Filter</button>
+</form>
+
+<div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+  <table class="w-full text-left text-sm">
+    <thead class="bg-slate-950 text-slate-400 text-xs uppercase">
+      <tr>
+        <th class="px-4 py-3">Name</th>
+        <th class="px-4 py-3">Phone (E.164)</th>
+        <th class="px-4 py-3">Class</th>
+        <th class="px-4 py-3">Status</th>
+        <th class="px-4 py-3 text-right">Actions</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-800">
+      {% for s in students %}
+        <tr class="hover:bg-slate-800/40">
+          <td class="px-4 py-3 font-medium">{{ s.full_name }}</td>
+          <td class="px-4 py-3 font-mono text-emerald-400">{{ s.phone_e164 }}</td>
+          <td class="px-4 py-3 text-slate-300">{{ s.class_name|default:"â€”" }}</td>
+          <td class="px-4 py-3">
+            {% if s.is_opted_out %}
+              <span class="px-2 py-0.5 text-xs rounded bg-rose-950 text-rose-300 border border-rose-700">Opted-Out</span>
+            {% else %}
+              <span class="px-2 py-0.5 text-xs rounded bg-emerald-950 text-emerald-300 border border-emerald-700">Subscribed</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 text-right space-x-2">
+            <form method="post" class="inline">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="toggle_opt_out" />
+              <input type="hidden" name="student_id" value="{{ s.id }}" />
+              <button type="submit" class="text-xs text-amber-400 hover:underline">
+                {% if s.is_opted_out %}Opt-In{% else %}Opt-Out{% endif %}
+              </button>
+            </form>
+            <form method="post" class="inline">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="delete_student" />
+              <input type="hidden" name="student_id" value="{{ s.id }}" />
+              <button type="submit" class="text-xs text-rose-400 hover:underline">Delete</button>
+            </form>
+          </td>
+        </tr>
+      {% empty %}
+        <tr>
+          <td colspan="5" class="px-4 py-8 text-center text-slate-500">No students found. Add one above or import a CSV file.</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

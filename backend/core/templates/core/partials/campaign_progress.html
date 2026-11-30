@@ -1,0 +1,77 @@
+<div class="space-y-4">
+  {% for c in campaigns %}
+    <div class="p-4 rounded-xl bg-slate-950 border border-slate-800/90 space-y-3 shadow-md">
+      <div class="flex items-center justify-between">
+        <div>
+          <h4 class="font-bold text-sm text-white">{{ c.title }}</h4>
+          <p class="text-xs text-slate-400 mt-0.5">SIM {{ c.sim_slot }} &bull; Created {{ c.created_at|timesince }} ago</p>
+        </div>
+        <span class="px-2.5 py-1 text-[11px] font-bold tracking-wider rounded-full uppercase
+          {% if c.status == 'running' %}bg-emerald-500/20 text-emerald-300 border border-emerald-500/40
+          {% elif c.status == 'completed' %}bg-blue-500/20 text-blue-300 border border-blue-500/40
+          {% elif c.status == 'paused' %}bg-amber-500/20 text-amber-300 border border-amber-500/40
+          {% else %}bg-slate-800 text-slate-400 border border-slate-700{% endif %}">
+          {{ c.status }}
+        </span>
+      </div>
+
+      <p class="text-xs text-slate-300 font-mono bg-slate-900 p-2.5 rounded-lg border border-slate-800/80 break-words">{{ c.message_template }}</p>
+
+      <!-- Progress Details -->
+      <div>
+        <div class="flex justify-between text-xs mb-1.5">
+          <span class="text-slate-400">
+            Progress: <strong class="text-emerald-400">{{ c.sent_count }}</strong> sent /
+            <strong class="text-rose-400">{{ c.failed_count }}</strong> failed of
+            <strong class="text-slate-200">{{ c.total_recipients }}</strong>
+          </span>
+          <span class="font-bold font-mono text-emerald-400">{{ c.progress_percent }}%</span>
+        </div>
+        <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+          <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-300" style="width: {{ c.progress_percent }}%"></div>
+        </div>
+      </div>
+
+      <!-- Action Controls -->
+      <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-900">
+        {% if c.status == 'running' %}
+          <form method="post" action="{% url 'campaigns' %}">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="pause" />
+            <input type="hidden" name="campaign_id" value="{{ c.id }}" />
+            <button type="submit" class="px-3 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-semibold">Pause</button>
+          </form>
+        {% elif c.status == 'paused' %}
+          <form method="post" action="{% url 'campaigns' %}">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="resume" />
+            <input type="hidden" name="campaign_id" value="{{ c.id }}" />
+            <button type="submit" class="px-3 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-semibold">Resume</button>
+          </form>
+        {% endif %}
+
+        {% if c.failed_count > 0 or c.status != 'completed' %}
+          <form method="post" action="{% url 'campaigns' %}">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="retry_failed" />
+            <input type="hidden" name="campaign_id" value="{{ c.id }}" />
+            <button type="submit" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-medium">Retry Stuck/Failed</button>
+          </form>
+        {% endif %}
+
+        {% if c.status == 'running' or c.status == 'paused' %}
+          <form method="post" action="{% url 'campaigns' %}">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="cancel" />
+            <input type="hidden" name="campaign_id" value="{{ c.id }}" />
+            <button type="submit" class="px-3 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 rounded-lg text-xs font-semibold">Cancel</button>
+          </form>
+        {% endif %}
+      </div>
+    </div>
+  {% empty %}
+    <div class="text-center py-12 text-slate-500 text-sm">
+      No campaigns launched yet. Compose a message on the left to start!
+    </div>
+  {% endfor %}
+</div>

@@ -1,0 +1,118 @@
+{% extends "core/base.html" %}
+{% block content %}
+<div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
+  <div>
+    <h2 class="text-2xl font-bold tracking-tight">Control Center Dashboard</h2>
+    <p class="text-slate-400 text-sm mt-0.5">Database: <span class="text-emerald-400 font-semibold">{{ db_mode }}</span> &bull; PC LAN IP: <code class="bg-slate-900 border border-slate-800 px-2 py-0.5 rounded text-emerald-300 font-mono">http://{{ local_ip }}:8000</code></p>
+  </div>
+  <div class="flex gap-3">
+    <a href="{% url 'students' %}" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-sm font-medium transition-colors">Import CSV</a>
+    <a href="{% url 'campaigns' %}" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-bold shadow-lg shadow-emerald-500/20 transition-colors">New Broadcast</a>
+  </div>
+</div>
+
+<!-- Stats Grid -->
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+  <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+    <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Active Directory</span>
+    <p class="text-3xl font-black mt-1 text-white">{{ total_students }}</p>
+  </div>
+  <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+    <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Sent & Delivered</span>
+    <p class="text-3xl font-black mt-1 text-emerald-400">{{ sent_jobs }}</p>
+  </div>
+  <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+    <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Pending in Queue</span>
+    <p class="text-3xl font-black mt-1 text-amber-400">{{ pending_jobs }}</p>
+  </div>
+  <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+    <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Failed SMS</span>
+    <p class="text-3xl font-black mt-1 text-rose-400">{{ failed_jobs }}</p>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+  <!-- Quick Broadcast Box -->
+  <div class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+    <h3 class="text-lg font-bold mb-1 flex items-center gap-2 text-white">
+      <i data-lucide="zap" class="w-5 h-5 text-emerald-400"></i> Instant Broadcast
+    </h3>
+    <p class="text-xs text-slate-400 mb-5">Personalize with <code class="text-emerald-400 font-mono">{{student_name}}</code>. Sends directly via your paired Android phone.</p>
+
+    <form method="post" action="{% url 'campaigns' %}" class="space-y-4">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="launch_campaign" />
+      <input type="hidden" name="recipient_type" value="groups" />
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Broadcast Title</label>
+          <input type="text" name="title" placeholder="e.g. Class Schedule Notice" required class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Select Group</label>
+          <select name="group_ids" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-200 focus:border-emerald-500 focus:outline-none">
+            {% for g in groups %}
+              <option value="{{ g.id }}">{{ g.name }} ({{ g.students.count }} students)</option>
+            {% empty %}
+              <option value="">No groups yet - check send all below</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <input type="checkbox" id="send_all_dash" name="send_all" value="1" class="rounded bg-slate-950 border-slate-800 text-emerald-500 focus:ring-0" />
+        <label for="send_all_dash" class="text-xs text-slate-300 font-medium">Send to ALL students in directory ({{ total_students }})</label>
+      </div>
+
+      <div>
+        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Message Template</label>
+        <textarea name="message_template" rows="3" required placeholder="Hi {{student_name}}, reminder that {{class_name}} starts at 3:30 PM today." class="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"></textarea>
+      </div>
+
+      <div class="flex items-center justify-between pt-2">
+        <div class="flex items-center gap-3">
+          <label class="text-xs text-slate-400 font-semibold uppercase">SIM:</label>
+          <select name="sim_slot" class="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200">
+            <option value="1">SIM 1</option>
+            <option value="2">SIM 2</option>
+          </select>
+        </div>
+        <button type="submit" class="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-sm shadow-lg shadow-emerald-500/20 transition-all flex items-center gap-2">
+          <i data-lucide="send" class="w-4 h-4"></i> Send Broadcast
+        </button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Connected Gateways -->
+  <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+    <div class="flex items-center justify-between mb-4">
+      <h3 class="text-lg font-bold flex items-center gap-2 text-white">
+        <i data-lucide="smartphone" class="w-5 h-5 text-emerald-400"></i> Gateways
+      </h3>
+      <a href="{% url 'devices' %}" class="text-xs text-emerald-400 hover:underline">Manage</a>
+    </div>
+    <div class="space-y-3">
+      {% for d in devices %}
+        <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800/80 flex items-center justify-between">
+          <div>
+            <p class="font-bold text-sm text-white">{{ d.name }}</p>
+            <p class="text-xs text-slate-400 mt-0.5">SIM {{ d.selected_sim_slot }} &bull; Delay {{ d.send_delay_ms }}ms</p>
+            <p class="text-[11px] text-slate-500 font-mono mt-1">Last seen: {{ d.last_seen|default:"Never" }}</p>
+          </div>
+          {% if d.is_recently_active %}
+            <span class="px-2.5 py-1 text-[11px] font-bold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">ONLINE</span>
+          {% else %}
+            <span class="px-2.5 py-1 text-[11px] font-bold rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-mono">IDLE</span>
+          {% endif %}
+        </div>
+      {% empty %}
+        <div class="text-xs text-slate-400 bg-slate-950 p-4 rounded-xl border border-slate-800">
+          No Android phones connected. Open the companion app, enter <code class="text-emerald-400 font-mono">http://{{ local_ip }}:8000</code> and tap <b>1-Tap Pair Device</b>.
+        </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

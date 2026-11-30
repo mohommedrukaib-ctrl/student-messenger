@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Login - Student Messenger Gateway</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
+</head>
+<body class="bg-slate-950 min-h-screen flex items-center justify-center p-4 font-sans text-slate-100 antialiased selection:bg-emerald-500 selection:text-slate-950">
+  
+  <div class="w-full max-w-md" x-data="{ showPass: false }">
+    
+    <div class="text-center mb-8">
+      <div class="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-400 shadow-xl shadow-emerald-500/20 mb-4 font-black text-slate-950 text-2xl">
+        SM
+      </div>
+      <h1 class="text-2xl font-black tracking-tight text-white">Student Messenger</h1>
+      <p class="text-xs text-emerald-400 font-semibold tracking-wider uppercase mt-1">Direct Android SIM Gateway</p>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-7 shadow-2xl">
+      <div class="mb-6">
+        <h2 class="text-lg font-bold text-slate-100">Operator Sign In</h2>
+        <p class="text-xs text-slate-400 mt-0.5">Enter your operator credentials to access the console.</p>
+      </div>
+
+      {% if messages %}
+        {% for message in messages %}
+          <div class="mb-4 p-3 rounded-xl text-xs font-medium flex items-center gap-2 {% if message.tags == 'error' %}bg-rose-500/10 border border-rose-500/30 text-rose-300{% else %}bg-emerald-500/10 border border-emerald-500/30 text-emerald-300{% endif %}">
+            <i data-lucide="{% if message.tags == 'error' %}alert-circle{% else %}check-circle{% endif %}" class="w-4 h-4 shrink-0"></i>
+            <span>{{ message }}</span>
+          </div>
+        {% endfor %}
+      {% endif %}
+
+      <form method="POST" action="{% url 'login' %}" class="space-y-4">
+        {% csrf_token %}
+        
+        <div>
+          <label class="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">Username</label>
+          <div class="relative">
+            <i data-lucide="user" class="w-4 h-4 absolute left-3.5 top-3.5 text-slate-500"></i>
+            <input 
+              type="text" 
+              name="username" 
+              required 
+              placeholder="Operator username" 
+              class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-600 outline-none"
+            >
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">Password</label>
+          <div class="relative">
+            <i data-lucide="lock" class="w-4 h-4 absolute left-3.5 top-3.5 text-slate-500"></i>
+            <input 
+              :type="showPass ? 'text' : 'password'" 
+              name="password" 
+              required 
+              placeholder="••••••••" 
+              class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl pl-10 pr-10 py-2.5 text-sm text-white placeholder-slate-600 outline-none"
+            >
+            <button 
+              type="button" 
+              @click="showPass = !showPass" 
+              class="absolute right-3.5 top-3 text-slate-500 hover:text-slate-300"
+            >
+              <i :data-lucide="showPass ? 'eye-off' : 'eye'" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <button 
+          type="submit" 
+          class="w-full mt-2 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black py-3 px-4 rounded-xl shadow-lg shadow-emerald-500/20 active:scale-[0.99] transition flex items-center justify-center gap-2"
+        >
+          <i data-lucide="log-in" class="w-4 h-4"></i>
+          <span>Secure Sign In</span>
+        </button>
+      </form>
+    </div>
+
+    <div class="mt-6 text-center text-xs text-slate-600">
+      <span>Connected LAN: http://{{ local_ip|default:"127.0.0.1" }}:8000</span>
+    </div>
+  </div>
+
+  <script>
+    lucide.createIcons();
+  </script>
+</body>
+</html>

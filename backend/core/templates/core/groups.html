@@ -1,0 +1,53 @@
+{% extends "core/base.html" %}
+{% block content %}
+<div class="mb-6">
+  <h2 class="text-2xl font-bold">Classes & Student Groups</h2>
+  <p class="text-sm text-slate-400">Organize students into classes or batches for 1-click group messaging.</p>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+  <form method="post" class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4 h-fit">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="create_group" />
+    <h3 class="font-bold text-sm text-emerald-400 uppercase">Create / Update Group</h3>
+    <input type="text" name="name" placeholder="Group Name (e.g. 2026 Combined Maths)" required class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm" />
+    <input type="text" name="description" placeholder="Description / Schedule" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm" />
+    <div>
+      <label class="block text-xs text-slate-400 mb-1">Add Students (Hold Ctrl/Cmd to select multiple)</label>
+      <select name="student_ids" multiple class="w-full h-44 bg-slate-950 border border-slate-800 rounded-lg p-2 text-xs">
+        {% for s in students %}
+          <option value="{{ s.id }}">{{ s.full_name }} ({{ s.phone_e164 }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-sm">Save Group</button>
+  </form>
+
+  <div class="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4 h-fit">
+    {% for g in groups %}
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between">
+        <div>
+          <div class="flex items-center justify-between">
+            <h4 class="font-bold text-lg">{{ g.name }}</h4>
+            <span class="px-2.5 py-1 text-xs rounded-full bg-emerald-500/15 text-emerald-300 font-semibold">{{ g.member_count }} students</span>
+          </div>
+          <p class="text-xs text-slate-400 mt-1">{{ g.description|default:"No description" }}</p>
+        </div>
+        <div class="mt-5 pt-3 border-t border-slate-800 flex items-center justify-between">
+          <a href="{% url 'campaigns' %}?group_id={{ g.id }}" class="px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs">ðŸ“¨ Message Group</a>
+          <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="delete_group" />
+            <input type="hidden" name="group_id" value="{{ g.id }}" />
+            <button type="submit" class="text-xs text-rose-400 hover:underline">Delete</button>
+          </form>
+        </div>
+      </div>
+    {% empty %}
+      <div class="col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-slate-400">
+        No groups created yet.
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

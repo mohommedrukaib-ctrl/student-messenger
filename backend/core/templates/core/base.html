@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}Student Messenger - Fast SMS Control Center{% endblock %}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #020617; }
+    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334155; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex antialiased font-sans selection:bg-emerald-500 selection:text-slate-950"
+      x-data="rootApp()"
+      x-init="initApp()">
+
+  <!-- Toast Notification Overlay -->
+  <div class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+    <template x-for="toast in toasts" :key="toast.id">
+      <div class="pointer-events-auto bg-slate-900/95 border border-slate-700/80 shadow-2xl rounded-xl p-3.5 flex items-start gap-3 backdrop-blur-xl transition transform duration-300"
+           x-transition:enter="translate-y-2 opacity-0"
+           x-transition:enter-end="translate-y-0 opacity-100"
+           x-transition:leave="opacity-100"
+           x-transition:leave-end="opacity-0">
+        <i data-lucide="check-circle" class="w-5 h-5 text-emerald-400 shrink-0 mt-0.5"></i>
+        <div class="flex-1 text-xs">
+          <p class="font-bold text-white" x-text="toast.title"></p>
+          <p class="text-slate-300 mt-0.5" x-text="toast.message"></p>
+        </div>
+        <button @click="removeToast(toast.id)" class="text-slate-500 hover:text-slate-300">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </template>
+  </div>
+
+  <!-- Mobile Drawer Overlay -->
+  <div x-show="drawerOpen"
+       x-cloak
+       @click="drawerOpen = false"
+       class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-40 md:hidden"></div>
+
+  <!-- Sidebar Navigation -->
+  <aside :class="drawerOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'"
+         class="fixed md:static inset-y-0 left-0 z-50 w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between transition-transform duration-300 ease-in-out shrink-0">
+    
+    <div>
+      <!-- Brand Logo -->
+      <div class="p-5 flex items-center justify-between border-b border-slate-800/80">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center font-black text-slate-950 text-xl shadow-lg shadow-emerald-500/20">
+            SM
+          </div>
+          <div>
+            <h1 class="font-bold text-base leading-tight tracking-tight text-white">Student Messenger</h1>
+            <span class="text-[11px] text-emerald-400 font-mono font-semibold">Direct SIM Engine (Rs. 0)</span>
+          </div>
+        </div>
+        <button @click="drawerOpen = false" class="md:hidden text-slate-400 hover:text-white">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- Nav Items -->
+      <nav class="p-3 space-y-1.5">
+        <a href="{% url 'dashboard' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'dashboard' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="zap" class="w-4 h-4"></i>
+          <span>Dashboard & Quick Send</span>
+        </a>
+
+        <a href="{% url 'campaigns' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'campaigns' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="send" class="w-4 h-4"></i>
+          <span>Composer & Queue</span>
+        </a>
+
+        <a href="{% url 'students' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'students' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="users" class="w-4 h-4"></i>
+          <span>Students & CSV</span>
+        </a>
+
+        <a href="{% url 'groups' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'groups' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="folder-kanban" class="w-4 h-4"></i>
+          <span>Classes & Groups</span>
+        </a>
+
+        <a href="{% url 'devices' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'devices' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="smartphone" class="w-4 h-4"></i>
+          <span>Android Setup</span>
+        </a>
+      </nav>
+    </div>
+
+    <!-- Bottom Operator & Server Info -->
+    <div class="p-3 border-t border-slate-800 bg-slate-900/80 space-y-3">
+      <!-- Operator Profile -->
+      <div class="flex items-center justify-between px-2">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-xs uppercase border border-emerald-500/30">
+            {{ request.user.username|default:"OP"|slice:":2" }}
+          </div>
+          <div class="overflow-hidden">
+            <p class="text-xs font-bold text-white truncate">{{ request.user.username|default:"Admin" }}</p>
+            <span class="text-[10px] text-emerald-400 font-semibold">Active Session</span>
+          </div>
+        </div>
+        <a href="{% url 'logout' %}" title="Secure Sign Out" class="p-2 text-slate-400 hover:text-rose-400 transition rounded-lg hover:bg-slate-800">
+          <i data-lucide="log-out" class="w-4 h-4"></i>
+        </a>
+      </div>
+
+      <!-- LAN details -->
+      <div class="pt-2 border-t border-slate-800 text-[11px] text-slate-400 space-y-1 px-2">
+        <div class="flex items-center justify-between">
+          <span>LAN IP:</span>
+          <code class="text-emerald-400 font-mono bg-slate-950 px-1.5 py-0.5 rounded border border-slate-800">http://{{ local_ip|default:"127.0.0.1" }}:8000</code>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Content Wrapper -->
+  <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
+    
+    <!-- Top Mobile Navigation Bar -->
+    <header class="h-14 border-b border-slate-800 bg-slate-900/60 flex items-center justify-between px-4 md:px-8 shrink-0">
+      <div class="flex items-center gap-3">
+        <button @click="drawerOpen = true" class="md:hidden p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800">
+          <i data-lucide="menu" class="w-5 h-5"></i>
+        </button>
+        <div class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span class="text-xs font-bold text-slate-200">Gateway Active</span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 text-xs font-medium text-slate-400">
+        <i data-lucide="shield-check" class="w-4 h-4 text-emerald-400"></i>
+        <span class="hidden sm:inline">Zero-Cost Gateway Online</span>
+      </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 p-4 md:p-8 overflow-y-auto max-w-7xl w-full">
+      {% if messages %}
+        <div class="mb-6 space-y-2">
+          {% for message in messages %}
+            <div class="px-4 py-3 rounded-xl border text-sm font-medium flex items-center justify-between {% if message.tags == 'error' %}bg-rose-950/70 border-rose-800 text-rose-200{% else %}bg-emerald-950/70 border-emerald-800 text-emerald-200{% endif %}">
+              <span>{{ message }}</span>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+
+  <script>
+    function rootApp() {
+      return {
+        drawerOpen: false,
+        toasts: [],
+        initApp() {
+          lucide.createIcons();
+          document.body.addEventListener("htmx:afterSwap", () => {
+            lucide.createIcons();
+          });
+        },
+        removeToast(id) {
+          this.toasts = this.toasts.filter(t => t.id !== id);
+        },
+        playChime() {
+          try {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+            osc.frequency.setValueAtTime(880, ctx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.12, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.35);
+          } catch(e) {}
+        }
+      }
+    }
+  </script>
+</body>
+</html>

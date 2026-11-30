@@ -1,0 +1,177 @@
+{% extends "core/base.html" %}
+{% block content %}
+<div class="mb-6" x-data="{
+  recipientMode: 'paste',
+  message: '',
+  pastedNumbers: '',
+  get isUnicode() {
+    return /[^\u0000-\u007f]/.test(this.message);
+  },
+  get charCount() {
+    return this.message.length;
+  },
+  get segmentCount() {
+    if (!this.message.length) return 0;
+    if (this.isUnicode) {
+      return this.message.length <= 70 ? 1 : Math.ceil(this.message.length / 67);
+    }
+    return this.message.length <= 160 ? 1 : Math.ceil(this.message.length / 153);
+  },
+  get detectedNumberCount() {
+    if (!this.pastedNumbers.trim()) return 0;
+    let parts = this.pastedNumbers.trim().split(/[\r\n,;\s]+/);
+    return parts.filter(n => n.length >= 9).length;
+  }
+}">
+  <div class="flex items-center justify-between mb-2">
+    <div>
+      <h2 class="text-2xl font-bold tracking-tight">SMS Campaign Composer & Queue</h2>
+      <p class="text-sm text-slate-400">Send personalized messages, select classes, or paste numbers directly.</p>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-6">
+    <!-- Left Column: Composer Form -->
+    <form method="post" class="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5 h-fit shadow-xl">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="launch_campaign" />
+      <input type="hidden" name="recipient_type" :value="recipientMode" />
+
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="font-bold text-base text-emerald-400 flex items-center gap-2">
+          <i data-lucide="edit-3" class="w-4 h-4"></i> Compose Broadcast
+        </h3>
+        <span class="text-xs text-slate-400 font-mono">Simulated Cost: Rs. 0</span>
+      </div>
+
+      <!-- Title & Gateway Options -->
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Campaign Title</label>
+          <input type="text" name="title" placeholder="e.g. Class Schedule Notice" required class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3.5 py-2.5 text-sm text-white" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Android Gateway</label>
+            <select name="device_id" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
+              <option value="">Any Active Phone</option>
+              {% for d in devices %}
+                <option value="{{ d.id }}">{{ d.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">SIM Slot</label>
+            <select name="sim_slot" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
+              <option value="1">SIM 1</option>
+              <option value="2">SIM 2</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recipient Mode Switcher -->
+      <div>
+        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Recipient Selection</label>
+        <div class="grid grid-cols-3 gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800">
+          <button type="button" @click="recipientMode = 'paste'" :class="recipientMode === 'paste' ? 'bg-emerald-500 text-slate-950 font-bold shadow' : 'text-slate-400 hover:text-white'" class="py-2 text-xs rounded-lg transition-all flex items-center justify-center gap-1.5">
+            <i data-lucide="clipboard-list" class="w-3.5 h-3.5"></i> Paste Numbers
+          </button>
+          <button type="button" @click="recipientMode = 'groups'" :class="recipientMode === 'groups' ? 'bg-emerald-500 text-slate-950 font-bold shadow' : 'text-slate-400 hover:text-white'" class="py-2 text-xs rounded-lg transition-all flex items-center justify-center gap-1.5">
+            <i data-lucide="folder" class="w-3.5 h-3.5"></i> By Class/Group
+          </button>
+          <button type="button" @click="recipientMode = 'students'" :class="recipientMode === 'students' ? 'bg-emerald-500 text-slate-950 font-bold shadow' : 'text-slate-400 hover:text-white'" class="py-2 text-xs rounded-lg transition-all flex items-center justify-center gap-1.5">
+            <i data-lucide="user-check" class="w-3.5 h-3.5"></i> Pick Students
+          </button>
+        </div>
+      </div>
+
+      <!-- MODE 1: Direct Number Paste Area -->
+      <div x-show="recipientMode === 'paste'" class="space-y-3 bg-slate-950/70 p-4 rounded-xl border border-slate-800/80">
+        <div class="flex items-center justify-between">
+          <label class="text-xs text-slate-300 font-medium">Paste Sri Lankan Mobile Numbers:</label>
+          <span class="text-xs text-emerald-400 font-mono font-bold" x-text="detectedNumberCount + ' numbers detected'"></span>
+        </div>
+        <textarea name="raw_pasted_numbers" x-model="pastedNumbers" rows="4" placeholder="Paste numbers here separated by new lines, commas, or spaces:&#10;0771234567&#10;0719876543&#10;+94701122334" class="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl p-3 text-xs font-mono text-emerald-300"></textarea>
+
+        <!-- Auto-save to directory toggle -->
+        <div class="pt-2 border-t border-slate-800/80 space-y-2">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" name="auto_save_numbers" value="1" checked class="rounded bg-slate-900 border-slate-700 text-emerald-500 focus:ring-0" />
+            <span class="text-xs text-slate-300 font-medium">Save new pasted numbers into Student Directory</span>
+          </label>
+          <input type="text" name="custom_class_tag" placeholder="Optional Class Tag (e.g. 2026 Batch)" class="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200" />
+        </div>
+      </div>
+
+      <!-- MODE 2: Groups Selector -->
+      <div x-show="recipientMode === 'groups'" class="space-y-3 bg-slate-950/70 p-4 rounded-xl border border-slate-800/80">
+        <label class="block text-xs text-slate-300 font-medium">Select Classes/Groups (Hold Ctrl/Cmd to multi-select):</label>
+        <select name="group_ids" multiple class="w-full h-32 bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200">
+          {% for g in groups %}
+            <option value="{{ g.id }}" {% if preselected_group == g.id|stringformat:"s" %}selected{% endif %}>
+              {{ g.name }} ({{ g.member_count }} students)
+            </option>
+          {% empty %}
+            <option disabled>No groups created yet</option>
+          {% endfor %}
+        </select>
+        <label class="flex items-center gap-2 cursor-pointer pt-1">
+          <input type="checkbox" name="send_all" value="1" class="rounded bg-slate-900 border-slate-700 text-emerald-500 focus:ring-0" />
+          <span class="text-xs text-slate-300 font-semibold">Or send to ALL registered students</span>
+        </label>
+      </div>
+
+      <!-- MODE 3: Individual Students Selector -->
+      <div x-show="recipientMode === 'students'" class="space-y-3 bg-slate-950/70 p-4 rounded-xl border border-slate-800/80">
+        <label class="block text-xs text-slate-300 font-medium">Select Specific Students (Hold Ctrl/Cmd):</label>
+        <select name="student_ids" multiple class="w-full h-36 bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200">
+          {% for s in students %}
+            <option value="{{ s.id }}">{{ s.full_name }} - {{ s.phone_e164 }} ({{ s.class_name|default:"General" }})</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <!-- Message Content Area -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between">
+          <label class="text-xs font-semibold uppercase tracking-wider text-slate-400">Message Content</label>
+          <div class="flex gap-1.5">
+            <button type="button" @click="message += ' {{student_name}}'" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-emerald-400 px-2 py-0.5 rounded font-mono border border-slate-700">+ {{student_name}}</button>
+            <button type="button" @click="message += ' {{class_name}}'" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-emerald-400 px-2 py-0.5 rounded font-mono border border-slate-700">+ {{class_name}}</button>
+          </div>
+        </div>
+
+        <textarea name="message_template" x-model="message" rows="4" required placeholder="Type your SMS here (English / Sinhala / Tamil)..." class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl p-3.5 text-sm text-slate-100"></textarea>
+
+        <div class="flex items-center justify-between text-xs text-slate-400 font-mono bg-slate-950/80 px-3 py-2 rounded-lg border border-slate-800">
+          <span>Encoding: <strong x-text="isUnicode ? 'UNICODE' : 'GSM-7'" class="text-emerald-400"></strong></span>
+          <span><strong x-text="charCount"></strong> chars | <strong x-text="segmentCount" class="text-emerald-400"></strong> SMS segment(s)</span>
+        </div>
+      </div>
+
+      <!-- Submit Button -->
+      <button type="submit" class="w-full py-3.5 bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-black rounded-xl text-sm transition-all shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2">
+        <i data-lucide="send" class="w-4 h-4"></i> Launch Broadcast Now
+      </button>
+    </form>
+
+    <!-- Right Column: Live Queue Progress (HTMX Auto-Updating) -->
+    <div class="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl h-fit">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-5">
+        <h3 class="font-bold text-base text-slate-200 flex items-center gap-2">
+          <i data-lucide="activity" class="w-4 h-4 text-emerald-400"></i> Live Queue Progress
+        </h3>
+        <span class="text-xs text-emerald-400 font-mono flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span> Live 2s Sync
+        </span>
+      </div>
+
+      <div hx-get="{% url 'campaign_progress_partial' %}" hx-trigger="every 2s" hx-swap="innerHTML">
+        {% include "core/partials/campaign_progress.html" %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
