@@ -1,3 +1,4 @@
+
 from datetime import timedelta
 from typing import List, Optional
 from django.conf import settings
@@ -8,6 +9,7 @@ from ninja import NinjaAPI, Schema
 from ninja.errors import HttpError
 from ninja.security import HttpBearer
 from core.models import Device, Campaign, SendingJob
+from core.utils import detect_sri_lankan_carrier
 
 api = NinjaAPI(
     title="Student Messenger API",
@@ -15,16 +17,11 @@ api = NinjaAPI(
     description="High-speed Android SIM Gateway API",
 )
 
-
-# ==========================================
-# AUTHENTICATION (Flexible Bearer / Header / Body)
-# ==========================================
-
+# Authentication
 class DeviceAuth(HttpBearer):
     def authenticate(self, request, token: str) -> Optional[Device]:
         if not token:
             token = request.headers.get("X-Device-Token") or request.GET.get("token", "")
-        
         device = Device.objects.filter(device_token=token).first()
         if device:
             device.last_seen = timezone.now()
@@ -35,11 +32,7 @@ class DeviceAuth(HttpBearer):
 
 device_auth = DeviceAuth()
 
-
-# ==========================================
-# SCHEMAS
-# ==========================================
-
+# Schemas
 class SimCardSchema(Schema):
     slotIndex: int
     subscriptionId: int
@@ -81,6 +74,7 @@ class JobItemOut(Schema):
     phone_number: str
     message: str
     sim_slot: int
+    carrier: str
     send_delay_ms: int
 
 class ClaimJobsOut(Schema):
@@ -90,11 +84,7 @@ class JobResultIn(Schema):
     status: str
     error_message: Optional[str] = ""
 
-
-# ==========================================
-# ENDPOINTS
-# ==========================================
-
+# Endpoints
 @api.post("/device/register", response=RegisterDeviceOut)
 def register_device(request, payload: RegisterDeviceIn):
     if payload.existing_token:
@@ -145,6 +135,9 @@ def device_heartbeat(request, payload: HeartbeatIn):
     device.is_online = True
     device.save()
 
+    # Automatically activate any scheduled campaigns whose time has arrived
+    Campaign.objects.filter(status="scheduled", scheduled_at__lte=timezone.now()).update(status="running")
+
     pending_count = (
         SendingJob.objects.filter(status="pending", campaign__status="running")
         .filter(Q(campaign__device=device) | Q(campaign__device__isnull=True))
@@ -164,8 +157,10 @@ def claim_jobs(request, payload: ClaimJobsIn):
     device: Device = request.auth
     batch_size = max(1, min(payload.batch_size, 5))
 
+    # Activate scheduled campaigns
+    Campaign.objects.filter(status="scheduled", scheduled_at__lte=timezone.now()).update(status="running")
+
     with transaction.atomic():
-        # Auto-recover jobs stuck for > 2 minutes
         if getattr(device, "auto_retry_unknown", True):
             stale_cutoff = timezone.now() - timedelta(minutes=2)
             SendingJob.objects.filter(
@@ -179,7 +174,6 @@ def claim_jobs(request, payload: ClaimJobsIn):
                 retry_count=F("retry_count") + 1,
             )
 
-        # Step 1: Candidate IDs query (no outer lock)
         candidate_ids = list(
             SendingJob.objects.filter(
                 status="pending",
@@ -193,11 +187,10 @@ def claim_jobs(request, payload: ClaimJobsIn):
         if not candidate_ids:
             return ClaimJobsOut(jobs=[])
 
-        # Step 2: Lock individual rows by Primary Key
         claimed_jobs = list(
-            SendingJob.objects.select_for_update(skip_locked=True).filter(
-                id__in=candidate_ids, status="pending"
-            )
+            SendingJob.objects.select_for_update(skip_locked=True)
+            .filter(id__in=candidate_ids, status="pending")
+            .select_related("student", "campaign")
         )
 
         now = timezone.now()
@@ -206,22 +199,24 @@ def claim_jobs(request, payload: ClaimJobsIn):
         for job in claimed_jobs:
             job.status = "claimed"
             job.claimed_at = now
-            job.save(update_fields=["status", "claimed_at"])
 
             student_name = "Recipient"
-            if job.student_id:
-                try:
-                    student_name = job.student.full_name or "Recipient"
-                except Exception:
-                    student_name = "Recipient"
+            if job.student and job.student.full_name:
+                student_name = job.student.full_name
 
-            msg_body = getattr(job, "rendered_message", getattr(job, "message_content", ""))
-            
-            sim_slot = (
-                job.campaign.sim_slot
-                if (job.campaign and job.campaign.sim_slot in (0, 1))
-                else device.selected_sim_slot
-            )
+            carrier_data = detect_sri_lankan_carrier(job.phone_number)
+
+            # Smart Carrier Auto-Routing:
+            # 0 means auto-route: Dialog -> SIM 1, Mobitel -> SIM 2
+            if job.campaign and job.campaign.sim_slot == 0:
+                sim_slot_to_use = carrier_data["recommended_sim"]
+            elif job.campaign and job.campaign.sim_slot in (1, 2):
+                sim_slot_to_use = job.campaign.sim_slot
+            else:
+                sim_slot_to_use = device.selected_sim_slot
+
+            job.assigned_sim_slot = sim_slot_to_use
+            job.save(update_fields=["status", "claimed_at", "assigned_sim_slot"])
 
             result_items.append(
                 JobItemOut(
@@ -229,8 +224,9 @@ def claim_jobs(request, payload: ClaimJobsIn):
                     campaign_id=str(job.campaign_id),
                     student_name=student_name,
                     phone_number=job.phone_number,
-                    message=msg_body,
-                    sim_slot=sim_slot,
+                    message=job.rendered_message,
+                    sim_slot=sim_slot_to_use,
+                    carrier=carrier_data["name"],
                     send_delay_ms=device.send_delay_ms,
                 )
             )
@@ -253,7 +249,6 @@ def report_job_result(request, job_id: str, payload: JobResultIn):
             raise HttpError(404, "Job not found")
 
         previous_status = job.status
-
         job.status = normalized_status
         job.error_message = payload.error_message or ""
         job.completed_at = timezone.now()
@@ -261,7 +256,6 @@ def report_job_result(request, job_id: str, payload: JobResultIn):
 
         if job.campaign_id:
             campaign = Campaign.objects.select_for_update().get(id=job.campaign_id)
-            
             if previous_status not in ("submitted", "delivered", "failed"):
                 if normalized_status in ("submitted", "delivered"):
                     campaign.sent_count = F("sent_count") + 1
@@ -269,7 +263,6 @@ def report_job_result(request, job_id: str, payload: JobResultIn):
                     campaign.failed_count = F("failed_count") + 1
                 campaign.save(update_fields=["sent_count", "failed_count"])
 
-            # Check if campaign is finished
             has_pending = SendingJob.objects.filter(
                 campaign_id=campaign.id, status__in=["pending", "claimed"]
             ).exists()

@@ -11,6 +11,7 @@ import {
   NativeEventEmitter,
   PermissionsAndroid,
   Platform,
+  StatusBar,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -23,6 +24,16 @@ interface SimCard {
   subscriptionId: number;
   carrierName: string;
   number?: string;
+}
+
+interface ClaimedJob {
+  job_id: string;
+  phone_number: string;
+  student_name: string;
+  message: string;
+  sim_slot: number;
+  carrier?: string;
+  send_delay_ms: number;
 }
 
 const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
@@ -42,6 +53,14 @@ export default function App() {
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
 
+  // Anti-SIM-Ban Quota Tracking
+  const [sentThisHour, setSentThisHour] = useState(0);
+  const [hourlyCap, setHourlyCap] = useState(150);
+  const [sentToday, setSentToday] = useState(0);
+
+  // AMOLED Power Saver Mode
+  const [isOledMode, setIsOledMode] = useState(false);
+
   const isRunningRef = useRef(false);
   const activeUrl =
     serverMode === 'wifi' ? wifiUrl : serverMode === 'usb' ? usbUrl : remoteUrl;
@@ -50,6 +69,15 @@ export default function App() {
     const time = new Date().toLocaleTimeString();
     setLogs(prev => [`[${time}] ${msg}`, ...prev.slice(0, 79)]);
   };
+
+  // Reset hourly anti-ban window every 60 minutes
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setSentThisHour(0);
+      appendLog('⏰ Anti-Ban: Hourly quota counter reset to 0.');
+    }, 3600000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -62,9 +90,11 @@ export default function App() {
       await requestSmsPermissions();
     })();
 
+    if (!SmsModule) return;
+
     const emitter = new NativeEventEmitter(SmsModule);
     const sub = emitter.addListener('onSmsDelivered', async (event: { jobId: string }) => {
-      appendLog(`[Delivered] Confirmed delivery for job ${event.jobId.slice(0, 8)}`);
+      appendLog(`[Delivered] GSM tower confirmed job ${event.jobId.slice(0, 8)}`);
       if (deviceToken) {
         try {
           await fetch(`${activeUrl}/api/device/jobs/${event.jobId}/result`, {
@@ -94,13 +124,11 @@ export default function App() {
       }
       const res = await PermissionsAndroid.requestMultiple(perms);
       const granted =
-        res[PermissionsAndroid.PERMISSIONS.SEND_SMS] ===
-          PermissionsAndroid.RESULTS.GRANTED &&
-        res[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE] ===
-          PermissionsAndroid.RESULTS.GRANTED;
+        res[PermissionsAndroid.PERMISSIONS.SEND_SMS] === PermissionsAndroid.RESULTS.GRANTED &&
+        res[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE] === PermissionsAndroid.RESULTS.GRANTED;
       setPermissionsGranted(granted);
 
-      if (granted) {
+      if (granted && SmsModule) {
         const sims = await SmsModule.getSimCards();
         setSimCards(sims || []);
         appendLog(`Detected ${sims?.length || 0} active SIM card(s).`);
@@ -149,7 +177,7 @@ export default function App() {
     if (isRunningRef.current) {
       isRunningRef.current = false;
       setIsRunning(false);
-      await SmsModule.stopForegroundEngine();
+      if (SmsModule) await SmsModule.stopForegroundEngine();
       appendLog('[Stopped] SMS Sender Engine stopped.');
       return;
     }
@@ -161,36 +189,46 @@ export default function App() {
 
     isRunningRef.current = true;
     setIsRunning(true);
-    await SmsModule.startForegroundEngine();
-    appendLog(`[Started] Engine listening on ${activeUrl} (SIM ${selectedSim})`);
+    if (SmsModule) await SmsModule.startForegroundEngine();
+    appendLog(`[Started] Engine active on ${activeUrl} (Anti-Ban active)`);
     runPollingLoop();
   };
 
   const runPollingLoop = async () => {
     while (isRunningRef.current) {
       try {
+        // Anti-Ban Hourly Safety Check
+        if (sentThisHour >= hourlyCap) {
+          appendLog(`⚠️ Hourly limit (${hourlyCap}) reached. Pausing 60s for SIM safety...`);
+          await sleep(60000);
+          continue;
+        }
+
         const claimRes = await fetch(`${activeUrl}/api/device/jobs/claim`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${deviceToken}`,
           },
-          body: JSON.stringify({ batch_size: 2, sim_slot: selectedSim }),
+          body: JSON.stringify({ batch_size: 1, sim_slot: selectedSim }),
         });
 
         if (claimRes.ok) {
-          const { jobs } = await claimRes.json();
+          const { jobs }: { jobs: ClaimedJob[] } = await claimRes.json();
           if (jobs && jobs.length > 0) {
-            appendLog(`Claimed ${jobs.length} SMS job(s).`);
             for (const job of jobs) {
               if (!isRunningRef.current) break;
 
+              // Use carrier-routed SIM slot if provided by server, else default selection
+              const activeSim = job.sim_slot || selectedSim;
               const sendResult = await SmsModule.sendSms(
                 job.phone_number,
                 job.message,
-                job.sim_slot || selectedSim,
+                activeSim,
                 job.job_id,
               );
+
+              const isSuccess = sendResult.status === 'submitted';
 
               await fetch(`${activeUrl}/api/device/jobs/${job.job_id}/result`, {
                 method: 'POST',
@@ -199,18 +237,27 @@ export default function App() {
                   Authorization: `Bearer ${deviceToken}`,
                 },
                 body: JSON.stringify({
-                  status: sendResult.status === 'submitted' ? 'delivered' : 'failed',
+                  status: isSuccess ? 'delivered' : 'failed',
                   error_message: sendResult.error || '',
                 }),
               });
 
-              appendLog(
-                `${sendResult.status === 'submitted' ? '[Sent]' : '[Failed]'} -> ${
-                  job.student_name
-                } (${job.phone_number}) [SIM ${job.sim_slot || selectedSim}]`,
-              );
+              if (isSuccess) {
+                setSentThisHour(h => h + 1);
+                setSentToday(t => t + 1);
+                appendLog(
+                  `[Sent] -> ${job.student_name} (${job.phone_number}) [SIM ${activeSim}${
+                    job.carrier ? ' - ' + job.carrier : ''
+                  }]`,
+                );
+              } else {
+                appendLog(`[Failed] -> ${job.phone_number}: ${sendResult.error || 'Radio error'}`);
+              }
 
-              await sleep(job.send_delay_ms || 1500);
+              // Anti-Ban Random Jitter (+/- 800ms)
+              const baseDelay = job.send_delay_ms || 2500;
+              const jitter = Math.floor(Math.random() * 1600) - 800;
+              await sleep(Math.max(1800, baseDelay + jitter));
             }
           }
         }
@@ -221,12 +268,56 @@ export default function App() {
     }
   };
 
+  // AMOLED True-Black Screen Saver
+  if (isOledMode) {
+    return (
+      <TouchableOpacity
+        activeOpacity={1}
+        onPress={() => setIsOledMode(false)}
+        style={styles.oledContainer}>
+        <StatusBar hidden />
+        <View style={styles.oledBox}>
+          <Text style={styles.oledTitle}>⚡ AMOLED RUN MODE</Text>
+          <Text style={styles.oledStat}>Engine: {isRunning ? 'DISPATCHING' : 'IDLE'}</Text>
+          <Text style={styles.oledStat}>Sent Today: {sentToday}</Text>
+          <Text style={styles.oledStat}>
+            This Hour: {sentThisHour} / {hourlyCap}
+          </Text>
+          <Text style={styles.oledSub}>Tap screen to wake</Text>
+        </View>
+      </TouchableOpacity>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="light-content" backgroundColor="#020617" />
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.title}>Student Messenger Gateway</Text>
-        <Text style={styles.subtitle}>Direct Android SIM Sender | Local & Cloud Ready</Text>
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={styles.title}>Student Messenger Gateway</Text>
+            <Text style={styles.subtitle}>Direct Android SIM Sender | Sri Lanka</Text>
+          </View>
+          <TouchableOpacity onPress={() => setIsOledMode(true)} style={styles.oledBtn}>
+            <Text style={styles.oledBtnText}>🌙 AMOLED</Text>
+          </TouchableOpacity>
+        </View>
 
+        {/* Anti-Ban & Daily Quota Counters */}
+        <View style={styles.quotaRow}>
+          <View style={styles.quotaBox}>
+            <Text style={styles.quotaNum}>{sentToday}</Text>
+            <Text style={styles.quotaLabel}>Sent Today</Text>
+          </View>
+          <View style={styles.quotaBox}>
+            <Text style={styles.quotaNum}>
+              {sentThisHour} / {hourlyCap}
+            </Text>
+            <Text style={styles.quotaLabel}>Hourly Quota</Text>
+          </View>
+        </View>
+
+        {/* 1. Connection Mode */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>1. Server Connection Mode</Text>
           <View style={styles.row}>
@@ -236,7 +327,7 @@ export default function App() {
                 onPress={() => setServerMode(mode)}
                 style={[styles.tabBtn, serverMode === mode && styles.tabBtnActive]}>
                 <Text style={styles.tabText}>
-                  {mode === 'wifi' ? 'Local Wi-Fi' : mode === 'usb' ? 'USB Cable' : 'Remote URL'}
+                  {mode === 'wifi' ? 'Wi-Fi' : mode === 'usb' ? 'USB' : 'Cloud'}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -261,7 +352,7 @@ export default function App() {
               style={styles.input}
               value={remoteUrl}
               onChangeText={setRemoteUrl}
-              placeholder="https://your-app.trycloudflare.com"
+              placeholder="https://your-tunnel.trycloudflare.com"
               placeholderTextColor="#64748b"
             />
           )}
@@ -275,7 +366,7 @@ export default function App() {
               placeholderTextColor="#64748b"
             />
             <TextInput
-              style={[styles.input, { width: 110 }]}
+              style={[styles.input, { width: 100 }]}
               value={pairingSecret}
               onChangeText={setPairingSecret}
               placeholder="Secret"
@@ -285,13 +376,14 @@ export default function App() {
 
           <TouchableOpacity style={styles.pairBtn} onPress={pairDeviceWithServer}>
             <Text style={styles.pairBtnText}>
-              {deviceToken ? '[Sync] Re-Sync / Switch Server' : '[Pair] 1-Tap Pair Device'}
+              {deviceToken ? '🔄 Re-Sync Device' : '⚡ 1-Tap Pair Device'}
             </Text>
           </TouchableOpacity>
         </View>
 
+        {/* 2. Detected SIM Slots */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>2. SIM Slot & Permissions</Text>
+          <Text style={styles.sectionTitle}>2. SIM Cards Detected</Text>
           <View style={styles.row}>
             <TouchableOpacity
               onPress={() => setSelectedSim(1)}
@@ -316,21 +408,27 @@ export default function App() {
           )}
         </View>
 
+        {/* Engine Toggle Button */}
         <TouchableOpacity
           onPress={toggleSenderEngine}
           style={[styles.engineBtn, isRunning ? styles.engineStop : styles.engineStart]}>
           <Text style={styles.engineBtnText}>
-            {isRunning ? '||  STOP SENDER ENGINE' : '>  START SENDER ENGINE'}
+            {isRunning ? '🛑 STOP SENDER ENGINE' : '🚀 START SENDER ENGINE'}
           </Text>
         </TouchableOpacity>
 
+        {/* Live Activity Logs */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Live Activity Log</Text>
-          {logs.map((log, i) => (
-            <Text key={i} style={styles.logLine}>
-              {log}
-            </Text>
-          ))}
+          {logs.length === 0 ? (
+            <Text style={styles.helperText}>No activity yet. Start the engine to dispatch.</Text>
+          ) : (
+            logs.map((log, i) => (
+              <Text key={i} style={styles.logLine}>
+                {log}
+              </Text>
+            ))
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -340,18 +438,33 @@ export default function App() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#020617' },
   content: { padding: 16 },
-  title: { fontSize: 20, fontWeight: '700', color: '#f8fafc' },
-  subtitle: { fontSize: 12, color: '#10b981', marginBottom: 16 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  title: { fontSize: 18, fontWeight: '700', color: '#f8fafc' },
+  subtitle: { fontSize: 11, color: '#10b981' },
+  oledBtn: { backgroundColor: '#1e293b', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  oledBtnText: { color: '#94a3b8', fontSize: 11, fontWeight: 'bold' },
+  quotaRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  quotaBox: {
+    flex: 1,
+    backgroundColor: '#0f172a',
+    padding: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#1e293b',
+  },
+  quotaNum: { color: '#10b981', fontSize: 16, fontWeight: 'bold' },
+  quotaLabel: { color: '#64748b', fontSize: 10, marginTop: 2 },
   card: {
     backgroundColor: '#0f172a',
     borderColor: '#1e293b',
     borderWidth: 1,
     borderRadius: 12,
     padding: 14,
-    marginBottom: 14,
+    marginBottom: 12,
   },
-  sectionTitle: { fontSize: 14, fontWeight: '700', color: '#e2e8f0', marginBottom: 10 },
-  row: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
+  sectionTitle: { fontSize: 13, fontWeight: '700', color: '#e2e8f0', marginBottom: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
   tabBtn: {
     flex: 1,
     paddingVertical: 8,
@@ -361,49 +474,39 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   tabBtnActive: { backgroundColor: '#059669' },
-  tabText: { color: '#f8fafc', fontSize: 12, fontWeight: '600' },
+  tabText: { color: '#f8fafc', fontSize: 11, fontWeight: '600' },
   input: {
     backgroundColor: '#020617',
     borderColor: '#334155',
     borderWidth: 1,
     borderRadius: 8,
     color: '#f8fafc',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13,
-    marginBottom: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 12,
+    marginBottom: 8,
   },
-  helperText: { color: '#94a3b8', fontSize: 12, marginBottom: 10 },
-  pairBtn: {
-    backgroundColor: '#3b82f6',
-    paddingVertical: 11,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  pairBtnText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },
+  helperText: { color: '#94a3b8', fontSize: 11, marginBottom: 8 },
+  pairBtn: { backgroundColor: '#3b82f6', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  pairBtnText: { color: '#ffffff', fontWeight: '700', fontSize: 12 },
   simBtn: {
     flex: 1,
-    paddingVertical: 10,
+    paddingVertical: 9,
     backgroundColor: '#1e293b',
     borderRadius: 8,
     marginRight: 6,
     alignItems: 'center',
   },
   simBtnActive: { backgroundColor: '#10b981' },
-  permBtn: {
-    backgroundColor: '#f59e0b',
-    paddingVertical: 10,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  engineBtn: {
-    paddingVertical: 16,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginBottom: 14,
-  },
+  permBtn: { backgroundColor: '#f59e0b', paddingVertical: 9, borderRadius: 8, alignItems: 'center' },
+  engineBtn: { paddingVertical: 14, borderRadius: 12, alignItems: 'center', marginBottom: 12 },
   engineStart: { backgroundColor: '#10b981' },
   engineStop: { backgroundColor: '#ef4444' },
-  engineBtnText: { color: '#020617', fontWeight: '900', fontSize: 15 },
-  logLine: { color: '#94a3b8', fontSize: 11, fontFamily: 'monospace', marginBottom: 4 },
+  engineBtnText: { color: '#020617', fontWeight: '900', fontSize: 14 },
+  logLine: { color: '#94a3b8', fontSize: 11, fontFamily: 'monospace', marginBottom: 3 },
+  oledContainer: { flex: 1, backgroundColor: '#000000', justifyContent: 'center', alignItems: 'center' },
+  oledBox: { alignItems: 'center', opacity: 0.5 },
+  oledTitle: { color: '#ffffff', fontSize: 12, fontWeight: 'bold', marginBottom: 8 },
+  oledStat: { color: '#94a3b8', fontSize: 13, marginVertical: 2 },
+  oledSub: { color: '#475569', fontSize: 10, marginTop: 12 },
 });

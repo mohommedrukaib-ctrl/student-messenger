@@ -1,9 +1,9 @@
+
 import uuid
 import secrets
+from datetime import timedelta
 from django.db import models
 from django.utils import timezone
-from datetime import timedelta
-
 
 class Student(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -68,6 +68,7 @@ class Device(models.Model):
 class Campaign(models.Model):
     STATUS_CHOICES = [
         ('draft', 'Draft'),
+        ('scheduled', 'Scheduled'),
         ('running', 'Running'),
         ('paused', 'Paused'),
         ('completed', 'Completed'),
@@ -79,10 +80,11 @@ class Campaign(models.Model):
     message_template = models.TextField()
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='running', db_index=True)
     device = models.ForeignKey(Device, on_delete=models.SET_NULL, null=True, blank=True, related_name='campaigns')
-    sim_slot = models.IntegerField(default=1)
+    sim_slot = models.IntegerField(default=1)  # 1 = SIM 1, 2 = SIM 2, 0 = Smart Auto-Route
     total_recipients = models.IntegerField(default=0)
     sent_count = models.IntegerField(default=0)
     failed_count = models.IntegerField(default=0)
+    scheduled_at = models.DateTimeField(null=True, blank=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -115,6 +117,8 @@ class SendingJob(models.Model):
     student = models.ForeignKey(Student, on_delete=models.SET_NULL, null=True, blank=True, related_name='sms_jobs')
     phone_number = models.CharField(max_length=20, db_index=True)
     rendered_message = models.TextField()
+    custom_payload = models.JSONField(default=dict, blank=True)
+    assigned_sim_slot = models.IntegerField(default=1)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', db_index=True)
     retry_count = models.IntegerField(default=0)
     error_message = models.TextField(blank=True, default='')
@@ -128,6 +132,13 @@ class SendingJob(models.Model):
             models.Index(fields=['status', 'created_at']),
             models.Index(fields=['campaign', 'status']),
         ]
+
+    @property
+    def whatsapp_url(self) -> str:
+        import urllib.parse
+        clean = self.phone_number.replace('+', '').replace(' ', '')
+        text = urllib.parse.quote(self.rendered_message)
+        return f"https://wa.me/{clean}?text={text}"
 
     def __str__(self):
         return f"Job {self.phone_number} [{self.status}]"
