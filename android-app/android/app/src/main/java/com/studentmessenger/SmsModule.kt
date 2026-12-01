@@ -20,6 +20,17 @@ class SmsModule(private val reactContext: ReactApplicationContext) :
 
     override fun getName(): String = "SmsModule"
 
+    // Required methods for React Native NativeEventEmitter
+    @ReactMethod
+    fun addListener(eventName: String?) {
+        // Keep empty: Event listener registration handled by React Native
+    }
+
+    @ReactMethod
+    fun removeListeners(count: Int?) {
+        // Keep empty: Event listener removal handled by React Native
+    }
+
     @ReactMethod
     fun startForegroundEngine(promise: Promise) {
         try {
@@ -111,6 +122,7 @@ class SmsModule(private val reactContext: ReactApplicationContext) :
                     try {
                         reactContext.unregisterReceiver(this)
                     } catch (_: Exception) {}
+
                     if (isPromiseSettled) return
                     isPromiseSettled = true
 
@@ -131,6 +143,7 @@ class SmsModule(private val reactContext: ReactApplicationContext) :
                     try {
                         reactContext.unregisterReceiver(this)
                     } catch (_: Exception) {}
+
                     if (resultCode == Activity.RESULT_OK) {
                         val eventData = Arguments.createMap()
                         eventData.putString("jobId", jobId)
@@ -180,7 +193,6 @@ class SmsModule(private val reactContext: ReactApplicationContext) :
                 val deliveredPI = PendingIntent.getBroadcast(reactContext, 0, Intent(deliveredAction), flags)
                 smsManager.sendTextMessage(phoneNumber, null, message, sentPI, deliveredPI)
             }
-
         } catch (e: Exception) {
             val map = Arguments.createMap()
             map.putString("status", "failed")

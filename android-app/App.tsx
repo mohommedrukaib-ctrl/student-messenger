@@ -12,7 +12,11 @@ import {
   PermissionsAndroid,
   Platform,
   StatusBar,
+  LogBox, // <--- 1. Import LogBox here
 } from 'react-native';
+
+// 2. Add this right under imports to silence the event emitter warning:
+LogBox.ignoreLogs(['`new NativeEventEmitter()`']);
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const { SmsModule } = NativeModules;
@@ -38,13 +42,22 @@ interface ClaimedJob {
 
 const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
 
+// Auto-detect real phone brand & model (e.g., "Xiaomi Redmi Note 12", "Samsung SM-A536B")
+const getAutoDetectedPhoneName = (): string => {
+  const brand = (Platform.constants as any)?.Brand || (Platform.constants as any)?.Manufacturer || '';
+  const model = (Platform.constants as any)?.Model || '';
+  const fullName = `${brand} ${model}`.trim();
+  return fullName.length > 0 ? fullName : 'Android Phone';
+};
+
 export default function App() {
   const [serverMode, setServerMode] = useState<ServerMode>('wifi');
   const [wifiUrl, setWifiUrl] = useState('http://192.168.1.80:8000');
   const [usbUrl] = useState('http://127.0.0.1:8000');
   const [remoteUrl, setRemoteUrl] = useState('https://your-tunnel.trycloudflare.com');
 
-  const [deviceName, setDeviceName] = useState('My Android SMS Phone');
+  // Auto-detected Phone Name
+  const [deviceName, setDeviceName] = useState(getAutoDetectedPhoneName());
   const [pairingSecret, setPairingSecret] = useState('SM-2025');
   const [deviceToken, setDeviceToken] = useState('');
   const [selectedSim, setSelectedSim] = useState(1);
@@ -53,7 +66,7 @@ export default function App() {
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
 
-  // Anti-SIM-Ban Quota Tracking
+  // Anti-SIM-Ban Quotas
   const [sentThisHour, setSentThisHour] = useState(0);
   const [hourlyCap, setHourlyCap] = useState(150);
   const [sentToday, setSentToday] = useState(0);
@@ -70,11 +83,10 @@ export default function App() {
     setLogs(prev => [`[${time}] ${msg}`, ...prev.slice(0, 79)]);
   };
 
-  // Reset hourly anti-ban window every 60 minutes
   useEffect(() => {
     const timer = setInterval(() => {
       setSentThisHour(0);
-      appendLog('⏰ Anti-Ban: Hourly quota counter reset to 0.');
+      appendLog('⏰ Anti-Ban: Hourly counter reset to 0.');
     }, 3600000);
     return () => clearInterval(timer);
   }, []);
@@ -84,9 +96,13 @@ export default function App() {
       const savedToken = await AsyncStorage.getItem('device_token');
       const savedWifi = await AsyncStorage.getItem('wifi_url');
       const savedRemote = await AsyncStorage.getItem('remote_url');
+      const savedName = await AsyncStorage.getItem('device_custom_name');
+
       if (savedToken) setDeviceToken(savedToken);
       if (savedWifi) setWifiUrl(savedWifi);
       if (savedRemote) setRemoteUrl(savedRemote);
+      if (savedName) setDeviceName(savedName);
+
       await requestSmsPermissions();
     })();
 
@@ -131,9 +147,9 @@ export default function App() {
       if (granted && SmsModule) {
         const sims = await SmsModule.getSimCards();
         setSimCards(sims || []);
-        appendLog(`Detected ${sims?.length || 0} active SIM card(s).`);
+        appendLog(`Detected ${sims?.length || 0} active SIM card(s): ${sims?.map((s: SimCard) => s.carrierName).join(', ')}`);
       } else {
-        appendLog('[!] SEND_SMS or READ_PHONE_STATE permission denied.');
+        appendLog('[!] Permission required for SEND_SMS and READ_PHONE_STATE.');
       }
     } catch (e: any) {
       appendLog(`Permission error: ${e.message}`);
@@ -144,13 +160,15 @@ export default function App() {
     try {
       await AsyncStorage.setItem('wifi_url', wifiUrl);
       await AsyncStorage.setItem('remote_url', remoteUrl);
+      await AsyncStorage.setItem('device_custom_name', deviceName);
 
       const response = await fetch(`${activeUrl}/api/device/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: deviceName,
-          android_version: String(Platform.Version),
+          phone_model: getAutoDetectedPhoneName(),
+          android_version: `Android ${Platform.Version}`,
           pairing_secret: pairingSecret,
           existing_token: deviceToken || null,
           sim_cards: simCards,
@@ -178,7 +196,7 @@ export default function App() {
       isRunningRef.current = false;
       setIsRunning(false);
       if (SmsModule) await SmsModule.stopForegroundEngine();
-      appendLog('[Stopped] SMS Sender Engine stopped.');
+      appendLog('[Stopped] SMS Engine halted.');
       return;
     }
 
@@ -197,7 +215,6 @@ export default function App() {
   const runPollingLoop = async () => {
     while (isRunningRef.current) {
       try {
-        // Anti-Ban Hourly Safety Check
         if (sentThisHour >= hourlyCap) {
           appendLog(`⚠️ Hourly limit (${hourlyCap}) reached. Pausing 60s for SIM safety...`);
           await sleep(60000);
@@ -219,7 +236,6 @@ export default function App() {
             for (const job of jobs) {
               if (!isRunningRef.current) break;
 
-              // Use carrier-routed SIM slot if provided by server, else default selection
               const activeSim = job.sim_slot || selectedSim;
               const sendResult = await SmsModule.sendSms(
                 job.phone_number,
@@ -268,7 +284,6 @@ export default function App() {
     }
   };
 
-  // AMOLED True-Black Screen Saver
   if (isOledMode) {
     return (
       <TouchableOpacity
@@ -279,11 +294,12 @@ export default function App() {
         <View style={styles.oledBox}>
           <Text style={styles.oledTitle}>⚡ AMOLED RUN MODE</Text>
           <Text style={styles.oledStat}>Engine: {isRunning ? 'DISPATCHING' : 'IDLE'}</Text>
+          <Text style={styles.oledStat}>Model: {getAutoDetectedPhoneName()}</Text>
           <Text style={styles.oledStat}>Sent Today: {sentToday}</Text>
           <Text style={styles.oledStat}>
             This Hour: {sentThisHour} / {hourlyCap}
           </Text>
-          <Text style={styles.oledSub}>Tap screen to wake</Text>
+          <Text style={styles.oledSub}>Tap anywhere to wake screen</Text>
         </View>
       </TouchableOpacity>
     );
@@ -303,7 +319,7 @@ export default function App() {
           </TouchableOpacity>
         </View>
 
-        {/* Anti-Ban & Daily Quota Counters */}
+        {/* Quota Counters */}
         <View style={styles.quotaRow}>
           <View style={styles.quotaBox}>
             <Text style={styles.quotaNum}>{sentToday}</Text>
@@ -357,12 +373,14 @@ export default function App() {
             />
           )}
 
+          {/* Auto-detected Phone Name Input (Editable) */}
+          <Text style={styles.inputLabel}>Device Name (Auto-Detected Phone Model):</Text>
           <View style={styles.row}>
             <TextInput
               style={[styles.input, { flex: 1, marginRight: 8 }]}
               value={deviceName}
               onChangeText={setDeviceName}
-              placeholder="Phone Name"
+              placeholder="Phone Model Name"
               placeholderTextColor="#64748b"
             />
             <TextInput
@@ -383,32 +401,32 @@ export default function App() {
 
         {/* 2. Detected SIM Slots */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>2. SIM Cards Detected</Text>
+          <Text style={styles.sectionTitle}>2. Live Detected SIM Cards</Text>
           <View style={styles.row}>
             <TouchableOpacity
               onPress={() => setSelectedSim(1)}
               style={[styles.simBtn, selectedSim === 1 && styles.simBtnActive]}>
               <Text style={styles.tabText}>
-                SIM 1 {simCards[0] ? `(${simCards[0].carrierName})` : ''}
+                SIM 1: {simCards[0] ? simCards[0].carrierName : 'Not Detected'}
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => setSelectedSim(2)}
               style={[styles.simBtn, selectedSim === 2 && styles.simBtnActive]}>
               <Text style={styles.tabText}>
-                SIM 2 {simCards[1] ? `(${simCards[1].carrierName})` : ''}
+                SIM 2: {simCards[1] ? simCards[1].carrierName : 'Not Detected'}
               </Text>
             </TouchableOpacity>
           </View>
 
           {!permissionsGranted && (
             <TouchableOpacity style={styles.permBtn} onPress={requestSmsPermissions}>
-              <Text style={styles.pairBtnText}>Grant SMS & SIM Permissions</Text>
+              <Text style={styles.pairBtnText}>Grant SMS & Phone State Permissions</Text>
             </TouchableOpacity>
           )}
         </View>
 
-        {/* Engine Toggle Button */}
+        {/* Start/Stop Button */}
         <TouchableOpacity
           onPress={toggleSenderEngine}
           style={[styles.engineBtn, isRunning ? styles.engineStop : styles.engineStart]}>
@@ -417,11 +435,11 @@ export default function App() {
           </Text>
         </TouchableOpacity>
 
-        {/* Live Activity Logs */}
+        {/* Logs */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Live Activity Log</Text>
           {logs.length === 0 ? (
-            <Text style={styles.helperText}>No activity yet. Start the engine to dispatch.</Text>
+            <Text style={styles.helperText}>No activity yet. Tap Start Sender Engine.</Text>
           ) : (
             logs.map((log, i) => (
               <Text key={i} style={styles.logLine}>
@@ -464,6 +482,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   sectionTitle: { fontSize: 13, fontWeight: '700', color: '#e2e8f0', marginBottom: 8 },
+  inputLabel: { fontSize: 11, color: '#94a3b8', marginBottom: 4 },
   row: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
   tabBtn: {
     flex: 1,

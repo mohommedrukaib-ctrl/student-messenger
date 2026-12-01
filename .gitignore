@@ -34,3 +34,4 @@ android-app/android/app/build/
 *.swo
 .DS_Store
 Thumbs.db
+.vercel

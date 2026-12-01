@@ -1,4 +1,3 @@
-
 import csv
 import io
 import re
@@ -12,13 +11,39 @@ from django.db.models import Q, Count
 from django.http import HttpResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
-from .models import Student, Group, Device, Campaign, SendingJob, MessageTemplate
+
+from .models import (
+    Student,
+    MessageTemplate,
+    Campaign,
+    SendingJob,
+)
+
+# Compatibility aliases for Group and Device models
+try:
+    from .models import Group
+except ImportError:
+    from .models import ClassGroup as Group
+
+try:
+    from .models import Device
+    AndroidDevice = Device
+except ImportError:
+    from .models import AndroidDevice
+    Device = AndroidDevice
+
+try:
+    from .models import ParentGuardian
+except ImportError:
+    ParentGuardian = None
+
 from .utils import (
     normalize_sri_lankan_phone,
     render_personalized_message,
     detect_sri_lankan_carrier,
     get_local_lan_ip,
 )
+
 
 def login_view(request):
     if request.user.is_authenticated:
@@ -35,10 +60,12 @@ def login_view(request):
             messages.error(request, "Invalid username or password.")
     return render(request, 'core/login.html', {'local_ip': get_local_lan_ip()})
 
+
 def logout_view(request):
     logout(request)
     messages.info(request, "Logged out securely.")
     return redirect('login')
+
 
 @login_required
 def dashboard_view(request):
@@ -64,6 +91,7 @@ def dashboard_view(request):
     }
     return render(request, 'core/dashboard.html', context)
 
+
 @login_required
 def campaigns_view(request):
     if request.method == 'POST':
@@ -73,7 +101,7 @@ def campaigns_view(request):
             title = request.POST.get('title', '').strip() or "Instant SMS Broadcast"
             message_template = request.POST.get('message_template', '').strip()
             device_id = request.POST.get('device_id') or None
-            sim_slot = int(request.POST.get('sim_slot', 1)) # 0 = Auto-Route, 1 = SIM 1, 2 = SIM 2
+            sim_slot = int(request.POST.get('sim_slot', 1))  # 0 = Auto-Route, 1 = SIM 1, 2 = SIM 2
             schedule_str = request.POST.get('scheduled_at', '').strip()
 
             recipient_type = request.POST.get('recipient_type', 'paste')
@@ -122,7 +150,7 @@ def campaigns_view(request):
                         norm = normalize_sri_lankan_phone(phone_raw)
                         if not norm:
                             continue
-                        
+
                         name = row.get('name') or row.get('full_name') or row.get('student_name') or 'Student'
                         cls = row.get('class') or row.get('class_name') or custom_class_tag or ''
 
@@ -254,14 +282,15 @@ def campaigns_view(request):
         'local_ip': get_local_lan_ip(),
     })
 
+
 @login_required
 def campaign_progress_partial(request):
     campaigns = Campaign.objects.select_related('device').all()[:15]
     return render(request, 'core/partials/campaign_progress.html', {'campaigns': campaigns})
 
+
 @login_required
 def students_view(request):
-    # Existing students_view logic stays unchanged
     if request.method == 'POST':
         action = request.POST.get('action')
         if action == 'add_student':
@@ -312,6 +341,7 @@ def students_view(request):
         'local_ip': get_local_lan_ip(),
     })
 
+
 @login_required
 def import_students_csv(request):
     if request.method == 'POST' and request.FILES.get('csv_file'):
@@ -339,6 +369,7 @@ def import_students_csv(request):
         messages.success(request, f"Imported {added} students successfully.")
     return redirect('students')
 
+
 @login_required
 def export_students_csv(request):
     response = HttpResponse(content_type='text/csv')
@@ -348,6 +379,7 @@ def export_students_csv(request):
     for s in Student.objects.all():
         writer.writerow([s.full_name, s.phone_e164, s.class_name, s.is_active, s.is_opted_out])
     return response
+
 
 @login_required
 def groups_view(request):
@@ -371,25 +403,37 @@ def groups_view(request):
     students = Student.objects.filter(is_active=True, is_opted_out=False)
     return render(request, 'core/groups.html', {'groups': groups, 'students': students, 'local_ip': get_local_lan_ip()})
 
+
 @login_required
 def devices_view(request):
-    if request.method == 'POST':
-        action = request.POST.get('action')
-        if action == 'update_device':
-            device = get_object_or_404(Device, id=request.POST.get('device_id'))
-            device.selected_sim_slot = int(request.POST.get('selected_sim_slot', 1))
-            device.send_delay_ms = max(500, int(request.POST.get('send_delay_ms', 2000)))
-            device.auto_retry_unknown = request.POST.get('auto_retry_unknown') == 'on'
-            device.save()
-            messages.success(request, f"Updated settings for '{device.name}'.")
-        elif action == 'delete_device':
-            Device.objects.filter(id=request.POST.get('device_id')).delete()
-            messages.info(request, "Device removed.")
-        return redirect('devices')
+    if request.method == "POST":
+        action = request.POST.get("action")
+        device_id = request.POST.get("device_id")
 
-    devices = Device.objects.all()
-    return render(request, 'core/devices.html', {
-        'devices': devices,
-        'local_ip': get_local_lan_ip(),
-        'pairing_secret': getattr(settings, 'DEVICE_PAIRING_SECRET', 'SM-2025'),
-    })
+        if action == "update_device":
+            device = get_object_or_404(Device, id=device_id)
+            new_name = request.POST.get("name", "").strip()
+            if new_name:
+                device.name = new_name
+
+            device.selected_sim_slot = int(request.POST.get("selected_sim_slot", 1))
+            device.send_delay_ms = max(500, int(request.POST.get("send_delay_ms", 2000)))
+            device.auto_retry_unknown = "auto_retry_unknown" in request.POST
+            device.save()
+            messages.success(request, f"Device '{device.name}' settings updated successfully.")
+
+        elif action == "delete_device":
+            device = get_object_or_404(Device, id=device_id)
+            device_name = device.name
+            device.delete()
+            messages.success(request, f"Device '{device_name}' has been removed.")
+
+        return redirect("devices")
+
+    devices = Device.objects.all().order_by("-last_seen")
+    context = {
+        "devices": devices,
+        "local_ip": get_local_lan_ip(),
+        "pairing_secret": "SM-2025",
+    }
+    return render(request, "core/devices.html", context)

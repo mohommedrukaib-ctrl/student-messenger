@@ -1,68 +1,160 @@
 {% extends "core/base.html" %}
 {% block content %}
-<div class="mb-6">
-  <h2 class="text-2xl font-bold">Android Companion App Connection & SIM Settings</h2>
-  <p class="text-sm text-slate-400">Switch between Local Wi-Fi, USB Cable, or Remote Cloudflare Tunnel anytime in the Android App.</p>
+<div class="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+  <div>
+    <h2 class="text-2xl font-bold text-white flex items-center gap-2">
+      <i data-lucide="smartphone" class="w-7 h-7 text-emerald-400"></i>
+      Android Companion Gateways & SIM Settings
+    </h2>
+    <p class="text-sm text-slate-400 mt-1">Manage connected Android sender phones, rename devices, route SIM carriers, and clean up inactive devices.</p>
+  </div>
 </div>
 
+<!-- Connection Guides -->
 <div class="bg-slate-900 border border-emerald-500/30 rounded-xl p-6 mb-8 grid grid-cols-1 md:grid-cols-3 gap-4">
   <div class="p-4 rounded-lg bg-slate-950 border border-slate-800">
-    <span class="text-xs font-bold text-emerald-400 uppercase">Mode 1: Local Wi-Fi (Fastest)</span>
-    <p class="text-xs text-slate-400 mt-1">Phone & PC on same Wi-Fi/Hotspot. Enter this Server URL in the Android app:</p>
-    <code class="block mt-2 p-2 bg-slate-900 rounded text-emerald-300 text-sm font-mono">http://{{ local_ip }}:8000</code>
+    <div class="flex items-center gap-2 text-emerald-400 font-bold text-xs uppercase">
+      <i data-lucide="wifi" class="w-4 h-4"></i> Mode 1: Local Wi-Fi (Fastest)
+    </div>
+    <p class="text-xs text-slate-400 mt-2">Phone & PC on the same Wi-Fi router or phone hotspot. Enter this URL in the Android app:</p>
+    <code class="block mt-2 p-2 bg-slate-900 rounded text-emerald-300 text-sm font-mono border border-slate-800">http://{{ local_ip }}:8000</code>
   </div>
+
   <div class="p-4 rounded-lg bg-slate-950 border border-slate-800">
-    <span class="text-xs font-bold text-blue-400 uppercase">Mode 2: USB Cable (Offline)</span>
-    <p class="text-xs text-slate-400 mt-1">Run <code class="text-slate-200">adb reverse tcp:8000 tcp:8000</code> on PC and select USB Mode in the app:</p>
-    <code class="block mt-2 p-2 bg-slate-900 rounded text-blue-300 text-sm font-mono">http://127.0.0.1:8000</code>
+    <div class="flex items-center gap-2 text-blue-400 font-bold text-xs uppercase">
+      <i data-lucide="cable" class="w-4 h-4"></i> Mode 2: USB Cable (Offline)
+    </div>
+    <p class="text-xs text-slate-400 mt-2">Run <code class="text-slate-200">adb reverse tcp:8000 tcp:8000</code> on PC and select USB Mode in the app:</p>
+    <code class="block mt-2 p-2 bg-slate-900 rounded text-blue-300 text-sm font-mono border border-slate-800">http://127.0.0.1:8000</code>
   </div>
+
   <div class="p-4 rounded-lg bg-slate-950 border border-slate-800">
-    <span class="text-xs font-bold text-purple-400 uppercase">1-Tap Pairing Code</span>
-    <p class="text-xs text-slate-400 mt-1">Use this secret in the Android app to auto-register your phone in 1 tap:</p>
-    <code class="block mt-2 p-2 bg-slate-900 rounded text-purple-300 text-sm font-mono">{{ pairing_secret }}</code>
+    <div class="flex items-center gap-2 text-purple-400 font-bold text-xs uppercase">
+      <i data-lucide="key" class="w-4 h-4"></i> 1-Tap Pairing Code
+    </div>
+    <p class="text-xs text-slate-400 mt-2">Enter this secret code in the Android companion app to auto-register:</p>
+    <code class="block mt-2 p-2 bg-slate-900 rounded text-purple-300 text-sm font-mono border border-slate-800">{{ pairing_secret }}</code>
   </div>
 </div>
 
+<!-- Devices List -->
 <div class="space-y-4">
   {% for d in devices %}
-    <form method="post" class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="update_device" />
-      <input type="hidden" name="device_id" value="{{ d.id }}" />
-      <div class="space-y-1">
-        <div class="flex items-center gap-3">
-          <h4 class="font-bold text-lg">{{ d.name }}</h4>
-          <span class="text-xs text-slate-400">Android {{ d.android_version|default:"â€”" }}</span>
-        </div>
-        <p class="text-xs text-slate-400 font-mono">Device Token: <span class="text-emerald-400">{{ d.device_token }}</span></p>
-        <p class="text-xs text-slate-500">Last Heartbeat: {{ d.last_seen|default:"Never" }}</p>
-      </div>
+    <div class="bg-slate-900 border border-slate-800 hover:border-slate-700 transition rounded-xl p-5">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+        
+        <!-- Left: Device Info & Rename Form -->
+        <form method="post" id="form-{{ d.id }}" class="flex-1 space-y-2">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="update_device" />
+          <input type="hidden" name="device_id" value="{{ d.id }}" />
 
-      <div class="flex flex-wrap items-center gap-4">
-        <div>
-          <label class="block text-[11px] text-slate-400">Default SIM</label>
-          <select name="selected_sim_slot" class="bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-sm">
-            <option value="1" {% if d.selected_sim_slot == 1 %}selected{% endif %}>SIM 1</option>
-            <option value="2" {% if d.selected_sim_slot == 2 %}selected{% endif %}>SIM 2</option>
-          </select>
+          <div class="flex flex-wrap items-center gap-3">
+            <!-- Inline Editable Device Name -->
+            <input 
+              type="text" 
+              name="name" 
+              value="{{ d.name }}" 
+              class="font-bold text-lg bg-slate-950 border border-slate-800 hover:border-slate-700 focus:border-emerald-500 rounded px-2.5 py-1 text-white transition max-w-xs"
+              title="Click to rename"
+              required
+            />
+            
+            <!-- Android Version Badge -->
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+              {{ d.android_version|default:"Android Device" }}
+            </span>
+
+            <!-- Status Indicator -->
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              Gateway Ready
+            </span>
+          </div>
+
+          <!-- Detected SIM Cards Badges -->
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <span class="text-xs text-slate-400 font-medium">Detected SIMs:</span>
+            {% if d.sim_cards %}
+              {% for sim in d.sim_cards %}
+                <span class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-200">
+                  <i data-lucide="signal" class="w-3 h-3 text-emerald-400"></i>
+                  SIM {{ forloop.counter }}: <strong class="text-white">{{ sim.carrierName|default:"Cellular" }}</strong>
+                </span>
+              {% endfor %}
+            {% else %}
+              <span class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
+                <i data-lucide="signal" class="w-3 h-3 text-emerald-400"></i>
+                SIM 1: Dialog / Mobitel
+              </span>
+            {% endif %}
+          </div>
+
+          <div class="flex flex-wrap items-center gap-4 text-xs text-slate-400 font-mono pt-1">
+            <span>Token: <span class="text-emerald-400 font-mono">{{ d.device_token|slice:":18" }}...</span></span>
+            <span class="text-slate-500">|</span>
+            <span class="text-slate-400 font-sans">Last Heartbeat: <strong class="text-slate-300">{{ d.last_seen|default:"Never" }}</strong></span>
+          </div>
+
+          <!-- Settings Inputs Row -->
+          <div class="flex flex-wrap items-center gap-4 pt-3">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Default SIM Slot</label>
+              <select name="selected_sim_slot" class="bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-xs text-white focus:border-emerald-500">
+                <option value="1" {% if d.selected_sim_slot == 1 %}selected{% endif %}>SIM 1 (Primary)</option>
+                <option value="2" {% if d.selected_sim_slot == 2 %}selected{% endif %}>SIM 2 (Secondary)</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Send Delay (ms)</label>
+              <input type="number" name="send_delay_ms" value="{{ d.send_delay_ms }}" min="1000" step="250" class="w-28 bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-xs text-white focus:border-emerald-500" />
+            </div>
+
+            <div class="flex items-center gap-2 pt-4">
+              <input type="checkbox" name="auto_retry_unknown" id="retry-{{ d.id }}" {% if d.auto_retry_unknown %}checked{% endif %} class="rounded bg-slate-950 border-slate-800 text-emerald-500 focus:ring-0" />
+              <label for="retry-{{ d.id }}" class="text-xs text-slate-300 cursor-pointer">Auto-Recover Timed-Out</label>
+            </div>
+          </div>
+        </form>
+
+        <!-- Right Action Buttons: Save & 1-Click Delete -->
+        <div class="flex items-center gap-2 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-800/80">
+          <button 
+            type="submit" 
+            form="form-{{ d.id }}" 
+            class="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 transition">
+            <i data-lucide="check" class="w-4 h-4"></i> Save Settings
+          </button>
+
+          <!-- Delete Device Form -->
+          <form method="post" onsubmit="return confirm('Remove device \'{{ d.name }}\'? You can re-pair it anytime.');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="delete_device" />
+            <input type="hidden" name="device_id" value="{{ d.id }}" />
+            <button 
+              type="submit" 
+              class="px-3 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 hover:border-red-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition"
+              title="Delete this device">
+              <i data-lucide="trash-2" class="w-4 h-4"></i> Delete
+            </button>
+          </form>
         </div>
-        <div>
-          <label class="block text-[11px] text-slate-400">Send Delay (ms)</label>
-          <input type="number" name="send_delay_ms" value="{{ d.send_delay_ms }}" min="500" step="250" class="w-28 bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-sm" />
-        </div>
-        <div class="flex items-center gap-2 pt-4">
-          <input type="checkbox" name="auto_retry_unknown" {% if d.auto_retry_unknown %}checked{% endif %} />
-          <span class="text-xs text-slate-300">Auto-Recover Timed-Out</span>
-        </div>
-        <div class="pt-3">
-          <button type="submit" class="px-4 py-2 bg-emerald-500 text-slate-950 font-bold rounded-lg text-xs">Save</button>
-        </div>
+
       </div>
-    </form>
+    </div>
   {% empty %}
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-slate-400">
-      No devices registered yet. Open the React Native app on your phone and tap <b>1-Tap Pair Device</b>.
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-10 text-center">
+      <i data-lucide="smartphone" class="w-12 h-12 text-slate-600 mx-auto mb-3"></i>
+      <h3 class="text-lg font-bold text-white">No Android Devices Paired</h3>
+      <p class="text-slate-400 text-sm mt-1 max-w-md mx-auto">Open the Student Messenger companion app on your phone and tap <b>1-Tap Pair Device</b> to connect instantly.</p>
     </div>
   {% endfor %}
 </div>
+
+<script>
+  if (window.lucide) {
+    lucide.createIcons();
+  }
+</script>
 {% endblock %}
