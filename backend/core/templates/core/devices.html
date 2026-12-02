@@ -6,7 +6,7 @@
       <i data-lucide="smartphone" class="w-7 h-7 text-emerald-400"></i>
       Android Companion Gateways & SIM Settings
     </h2>
-    <p class="text-sm text-slate-400 mt-1">Manage connected Android sender phones, rename devices, route SIM carriers, and clean up inactive devices.</p>
+    <p class="text-sm text-slate-400 mt-1">Manage connected Android sender phones, battery telemetry, SIM routing, and gateway settings.</p>
   </div>
 </div>
 
@@ -37,19 +37,19 @@
   </div>
 </div>
 
-<!-- Devices List -->
-<div class="space-y-4">
+<!-- Devices Container with Live Background HTMX Refresh (every 4s) -->
+<div id="devices-container" hx-get="/devices/" hx-select="#devices-container" hx-trigger="every 4s" hx-swap="outerHTML" class="space-y-4">
   {% for d in devices %}
     <div class="bg-slate-900 border border-slate-800 hover:border-slate-700 transition rounded-xl p-5">
       <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
         
         <!-- Left: Device Info & Rename Form -->
-        <form method="post" id="form-{{ d.id }}" class="flex-1 space-y-2">
+        <form method="post" id="form-{{ d.id }}" class="flex-1 space-y-2.5">
           {% csrf_token %}
           <input type="hidden" name="action" value="update_device" />
           <input type="hidden" name="device_id" value="{{ d.id }}" />
 
-          <div class="flex flex-wrap items-center gap-3">
+          <div class="flex flex-wrap items-center gap-2.5">
             <!-- Inline Editable Device Name -->
             <input 
               type="text" 
@@ -65,35 +65,61 @@
               {{ d.android_version|default:"Android Device" }}
             </span>
 
-            <!-- Status Indicator -->
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              Gateway Ready
-            </span>
+            <!-- Live Status Indicator -->
+            {% if d.is_online %}
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                Gateway Online
+              </span>
+            {% else %}
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-400 border border-slate-700">
+                <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span>
+                Standby / Offline
+              </span>
+            {% endif %}
+
+            <!-- Live Battery & Telemetry Badges -->
+            <div class="flex items-center gap-1.5 ml-auto sm:ml-0">
+              <!-- Battery % Badge -->
+              <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold {% if d.battery_level >= 50 %}bg-emerald-500/10 text-emerald-400 border border-emerald-500/20{% elif d.battery_level >= 20 %}bg-amber-500/10 text-amber-400 border border-amber-500/20{% else %}bg-red-500/10 text-red-400 border border-red-500/20{% endif %}">
+                <i data-lucide="battery" class="w-3.5 h-3.5"></i>
+                {{ d.battery_level|default:100 }}%
+                {% if d.is_charging %}
+                  <span class="text-amber-300 font-bold ml-0.5">⚡</span>
+                {% endif %}
+              </span>
+
+              <!-- Battery Temperature Badge -->
+              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-slate-950 border border-slate-800 text-slate-300">
+                <i data-lucide="thermometer" class="w-3.5 h-3.5 text-blue-400"></i>
+                {{ d.battery_temp|default:25.0 }}°C
+              </span>
+            </div>
           </div>
 
           <!-- Detected SIM Cards Badges -->
           <div class="flex flex-wrap items-center gap-2 pt-1">
             <span class="text-xs text-slate-400 font-medium">Detected SIMs:</span>
-            {% if d.sim_cards %}
-              {% for sim in d.sim_cards %}
-                <span class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-200">
+            {% if d.sim_cards_json and d.sim_cards_json|length > 0 %}
+              {% for sim in d.sim_cards_json %}
+                <span class="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-200">
                   <i data-lucide="signal" class="w-3 h-3 text-emerald-400"></i>
-                  SIM {{ forloop.counter }}: <strong class="text-white">{{ sim.carrierName|default:"Cellular" }}</strong>
+                  SIM {{ sim.slotIndex|default:forloop.counter }}: <strong class="text-white ml-1">{{ sim.carrierName|default:"Cellular" }}</strong>
                 </span>
               {% endfor %}
             {% else %}
-              <span class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
-                <i data-lucide="signal" class="w-3 h-3 text-emerald-400"></i>
-                SIM 1: Dialog / Mobitel
+              <span class="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded bg-slate-950 border border-amber-500/30 text-amber-400">
+                <i data-lucide="alert-circle" class="w-3 h-3"></i>
+                No SIM cards reported yet (Tap "Re-Sync Device" in app)
               </span>
             {% endif %}
           </div>
 
-          <div class="flex flex-wrap items-center gap-4 text-xs text-slate-400 font-mono pt-1">
+          <!-- Token & Heartbeat Row -->
+          <div class="flex flex-wrap items-center gap-4 text-xs text-slate-400 font-mono pt-0.5">
             <span>Token: <span class="text-emerald-400 font-mono">{{ d.device_token|slice:":18" }}...</span></span>
-            <span class="text-slate-500">|</span>
-            <span class="text-slate-400 font-sans">Last Heartbeat: <strong class="text-slate-300">{{ d.last_seen|default:"Never" }}</strong></span>
+            <span class="text-slate-600">|</span>
+            <span class="text-slate-400 font-sans">Last Heartbeat: <strong class="text-slate-300">{{ d.last_seen|timesince }} ago</strong></span>
           </div>
 
           <!-- Settings Inputs Row -->
@@ -153,8 +179,13 @@
 </div>
 
 <script>
-  if (window.lucide) {
-    lucide.createIcons();
+  function renderIcons() {
+    if (window.lucide) {
+      lucide.createIcons();
+    }
   }
+  document.addEventListener('DOMContentLoaded', renderIcons);
+  document.addEventListener('htmx:afterSwap', renderIcons);
+  renderIcons();
 </script>
 {% endblock %}

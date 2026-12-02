@@ -1,5 +1,3 @@
-
-
 import uuid
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timedelta
@@ -26,13 +24,11 @@ from .utils import (
     render_personalized_message,
 )
 
-
 api = NinjaAPI(
     title="Student Messenger Gateway API",
     version="2.3.0",
     description="High-performance, zero-cost Android SMS Companion Gateway API",
 )
-
 
 # ---------------------------------------------------------------------------
 # Security / Bearer Authentication
@@ -49,7 +45,6 @@ class DeviceBearer(HttpBearer):
             return device
         return None
 
-
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
@@ -59,7 +54,6 @@ class SimCardSchema(Schema):
     carrierName: str
     number: Optional[str] = ""
 
-
 class DeviceRegisterSchema(Schema):
     name: str
     android_version: Optional[str] = "Android"
@@ -68,7 +62,6 @@ class DeviceRegisterSchema(Schema):
     existing_token: Optional[str] = None
     sim_cards: Optional[List[SimCardSchema]] = []
 
-
 class DeviceRegisterResponse(Schema):
     status: str
     device_token: str
@@ -76,24 +69,20 @@ class DeviceRegisterResponse(Schema):
     selected_sim_slot: int
     send_delay_ms: int
 
-
 class HeartbeatSchema(Schema):
     battery_level: Optional[int] = 100
     battery_temp: Optional[float] = 25.0
     is_charging: Optional[bool] = False
     sim_slots_active: Optional[int] = None
 
-
 class HeartbeatResponse(Schema):
     status: str
     active_campaigns: int
     pending_jobs_count: int
 
-
 class JobClaimPayload(Schema):
     batch_size: Optional[int] = 1
     sim_slot: Optional[int] = 1
-
 
 class ClaimedJobItem(Schema):
     job_id: str
@@ -104,26 +93,21 @@ class ClaimedJobItem(Schema):
     carrier: str
     send_delay_ms: int
 
-
 class JobClaimResponse(Schema):
     jobs: List[ClaimedJobItem]
-
 
 class JobResultPayload(Schema):
     status: str
     error_message: Optional[str] = ""
-
 
 class InboundSmsPayload(Schema):
     sender: str
     message: str
     timestamp: Optional[int] = None
 
-
 class GenericStatusResponse(Schema):
     status: str
     message: Optional[str] = ""
-
 
 # ---------------------------------------------------------------------------
 # Recurring Schedule Processor (Runs on Heartbeat with 0 Cost)
@@ -180,7 +164,6 @@ def process_recurring_schedules(now: datetime):
                 sched.last_run = now
                 sched.save(update_fields=["last_run"])
 
-
 # ---------------------------------------------------------------------------
 # 1. Device Registration / Pairing
 # ---------------------------------------------------------------------------
@@ -226,7 +209,6 @@ def register_device(request, payload: DeviceRegisterSchema):
         "send_delay_ms": getattr(device, "send_delay_ms", 2000),
     }
 
-
 # ---------------------------------------------------------------------------
 # 2. Heartbeat & Live Telemetry Keepalive
 # ---------------------------------------------------------------------------
@@ -242,7 +224,8 @@ def device_heartbeat(request, payload: HeartbeatSchema):
     if payload.is_charging is not None:
         device.is_charging = payload.is_charging
     device.last_seen = now
-    device.save(update_fields=["battery_level", "battery_temp", "is_charging", "last_seen"])
+    device.is_online = True
+    device.save(update_fields=["battery_level", "battery_temp", "is_charging", "last_seen", "is_online"])
 
     # Unlock scheduled broadcasts
     Campaign.objects.filter(
@@ -267,7 +250,6 @@ def device_heartbeat(request, payload: HeartbeatSchema):
         "active_campaigns": active_campaigns,
         "pending_jobs_count": pending_jobs,
     }
-
 
 # ---------------------------------------------------------------------------
 # 3. Two-Phase Atomic Multi-Device Job Claiming
@@ -352,7 +334,6 @@ def claim_jobs(request, payload: JobClaimPayload):
 
         return {"jobs": response_items}
 
-
 # ---------------------------------------------------------------------------
 # 4. Delivery Result Reporting
 # ---------------------------------------------------------------------------
@@ -388,7 +369,6 @@ def report_job_result(request, job_id: str, payload: JobResultPayload):
         campaign.save(update_fields=["sent_count", "failed_count", "status"])
 
     return {"status": "ok", "message": f"Job {job_id} updated to {job.status}"}
-
 
 # ---------------------------------------------------------------------------
 # 5. Inbound SMS Sync + Smart Auto-Reply Engine
@@ -475,4 +455,3 @@ def sync_inbound_sms(request, payload: InboundSmsPayload):
             matched_rule.save(update_fields=["trigger_count"])
 
     return {"status": "ok", "message": "Inbound SMS processed"}
-
