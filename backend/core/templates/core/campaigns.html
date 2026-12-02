@@ -56,7 +56,7 @@
         <h3 class="font-bold text-base text-emerald-400 flex items-center gap-2">
           <i data-lucide="edit-3" class="w-4 h-4"></i> Compose Broadcast
         </h3>
-        <span class="text-xs text-slate-400 font-mono">Infrastructure Cost: Rs. 0</span>
+        <span class="text-xs text-slate-400 font-mono">Cost: Rs. 0 / SMS</span>
       </div>
 
       <!-- Title & Gateway Options -->
@@ -70,9 +70,9 @@
           <div>
             <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Android Gateway</label>
             <select name="device_id" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
-              <option value="">Any Active Phone</option>
+              <option value="">⚡ Multi-Device Pool (All Active Phones)</option>
               {% for d in devices %}
-                <option value="{{ d.id }}">{{ d.name }}</option>
+                <option value="{{ d.id }}">{{ d.name }} (SIM {{ d.selected_sim_slot }})</option>
               {% endfor %}
             </select>
           </div>
@@ -95,7 +95,7 @@
             <i data-lucide="clipboard-list" class="w-3.5 h-3.5"></i> Paste
           </button>
           <button type="button" @click="recipientMode = 'csv'" :class="recipientMode === 'csv' ? 'bg-emerald-500 text-slate-950 font-bold shadow' : 'text-slate-400 hover:text-white'" class="py-2 text-[11px] rounded-lg transition-all flex items-center justify-center gap-1">
-            <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i> Custom CSV
+            <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i> Excel / CSV
           </button>
           <button type="button" @click="recipientMode = 'groups'" :class="recipientMode === 'groups' ? 'bg-emerald-500 text-slate-950 font-bold shadow' : 'text-slate-400 hover:text-white'" class="py-2 text-[11px] rounded-lg transition-all flex items-center justify-center gap-1">
             <i data-lucide="folder" class="w-3.5 h-3.5"></i> Group
@@ -123,13 +123,13 @@
         </div>
       </div>
 
-      <!-- MODE 2: Custom CSV Upload Area -->
+      <!-- MODE 2: Custom CSV / Excel Upload Area -->
       <div x-show="recipientMode === 'csv'" class="space-y-3 bg-slate-950/70 p-4 rounded-xl border border-slate-800/80">
-        <label class="block text-xs text-slate-300 font-medium">Upload CSV Sheet (Columns like phone, marks, fee, rank):</label>
-        <input type="file" name="csv_file" accept=".csv" @change="parseCsv($event)" class="w-full text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-emerald-500/20 file:text-emerald-300 hover:file:bg-emerald-500/30" />
+        <label class="block text-xs text-slate-300 font-medium">Upload .CSV or .XLSX Sheet (Columns like phone, marks, fee, rank):</label>
+        <input type="file" name="csv_file" accept=".csv, .xlsx" @change="parseCsv($event)" class="w-full text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-emerald-500/20 file:text-emerald-300 hover:file:bg-emerald-500/30" />
         <label class="flex items-center gap-2 cursor-pointer pt-1">
           <input type="checkbox" name="auto_save_numbers" value="1" checked class="rounded bg-slate-900 border-slate-700 text-emerald-500 focus:ring-0" />
-          <span class="text-xs text-slate-300 font-medium">Save students from CSV into directory</span>
+          <span class="text-xs text-slate-300 font-medium">Save students from file into directory</span>
         </label>
       </div>
 
@@ -215,3 +215,4 @@
   </div>
 </div>
 {% endblock %}
+

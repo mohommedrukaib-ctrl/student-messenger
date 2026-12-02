@@ -1,0 +1,130 @@
+
+{% extends "core/base.html" %}
+{% block content %}
+<div class="space-y-6" x-data="{ showModal: false, keyword: '', matchType: 'exact', template: '', cooldown: 15 }">
+  <!-- Header -->
+  <div class="flex items-center justify-between">
+    <div>
+      <h2 class="text-2xl font-bold tracking-tight">Smart Auto-Reply Bot (Keyword Responder)</h2>
+      <p class="text-sm text-slate-400">Zero-cost automated SMS responder for parent and student inquiries 24/7.</p>
+    </div>
+    <button @click="showModal = true" class="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-sm transition flex items-center gap-2 shadow-lg shadow-emerald-500/20">
+      <i data-lucide="plus" class="w-4 h-4"></i> Add Keyword Rule
+    </button>
+  </div>
+
+  <!-- Rules Grid -->
+  <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+    {% for rule in rules %}
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 relative hover:border-slate-700 transition">
+      <div class="flex items-start justify-between">
+        <div>
+          <span class="px-2.5 py-1 rounded-lg text-xs font-mono font-bold uppercase {% if rule.is_active %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30{% else %}bg-slate-800 text-slate-400{% endif %}">
+            {{ rule.keyword }}
+          </span>
+          <p class="text-[11px] text-slate-500 mt-1 capitalize">{{ rule.get_match_type_display }}</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <form method="post" class="inline">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="toggle_rule" />
+            <input type="hidden" name="rule_id" value="{{ rule.id }}" />
+            <button type="submit" title="Toggle active status" class="p-1.5 rounded-lg border {% if rule.is_active %}border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/20{% else %}border-slate-700 text-slate-500 hover:bg-slate-800{% endif %} transition text-xs">
+              <i data-lucide="power" class="w-3.5 h-3.5"></i>
+            </button>
+          </form>
+          <form method="post" class="inline" onsubmit="return confirm('Delete this auto-reply rule?');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="delete_rule" />
+            <input type="hidden" name="rule_id" value="{{ rule.id }}" />
+            <button type="submit" title="Delete rule" class="p-1.5 rounded-lg border border-rose-500/40 text-rose-400 hover:bg-rose-500/20 transition text-xs">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <div class="bg-slate-950 p-3.5 rounded-xl border border-slate-800 text-xs text-slate-200 font-mono whitespace-pre-wrap leading-relaxed">
+        {{ rule.response_template }}
+      </div>
+
+      <div class="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-800/80">
+        <span class="flex items-center gap-1">
+          <i data-lucide="activity" class="w-3 h-3 text-emerald-400"></i> Triggered: <strong class="text-slate-200">{{ rule.trigger_count }}</strong> times
+        </span>
+        <span>Cooldown: {{ rule.cooldown_minutes }}m</span>
+      </div>
+    </div>
+    {% empty %}
+    <div class="col-span-full py-16 text-center bg-slate-900 border border-dashed border-slate-800 rounded-2xl">
+      <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto mb-3 text-slate-500">
+        <i data-lucide="bot" class="w-6 h-6"></i>
+      </div>
+      <h3 class="font-bold text-slate-300">No Auto-Reply Rules Yet</h3>
+      <p class="text-xs text-slate-500 max-w-sm mx-auto mt-1 mb-4">Create your first automated keyword response (e.g. "FEES", "TIMETABLE", "LOCATION") so parents receive instant replies.</p>
+      <button @click="showModal = true" class="px-4 py-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-xl text-xs font-bold hover:bg-emerald-500/30 transition">
+        + Create First Rule
+      </button>
+    </div>
+    {% endfor %}
+  </div>
+
+  <!-- Create Rule Modal -->
+  <div x-show="showModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" style="display: none;" @keydown.escape.window="showModal = false">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl" @click.away="showModal = false">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="font-bold text-lg text-white flex items-center gap-2">
+          <i data-lucide="bot" class="w-5 h-5 text-emerald-400"></i> New Keyword Rule
+        </h3>
+        <button @click="showModal = false" class="text-slate-400 hover:text-white">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <form method="post" class="space-y-4">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="create_rule" />
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Trigger Keyword</label>
+            <input type="text" name="keyword" x-model="keyword" placeholder="e.g. FEES or TIME" required class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white font-mono uppercase" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Match Type</label>
+            <select name="match_type" x-model="matchType" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
+              <option value="exact">Exact Match</option>
+              <option value="contains">Message Contains</option>
+              <option value="starts_with">Starts With</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Automated Reply Message</label>
+            <div class="flex gap-1">
+              <button type="button" @click="template += ' {name}'" class="text-[10px] bg-slate-800 text-emerald-400 px-1.5 py-0.5 rounded font-mono border border-slate-700">+{name}</button>
+              <button type="button" @click="template += ' {class_name}'" class="text-[10px] bg-slate-800 text-emerald-400 px-1.5 py-0.5 rounded font-mono border border-slate-700">+{class_name}</button>
+            </div>
+          </div>
+          <textarea name="response_template" x-model="template" rows="4" required placeholder="Dear Parent, science class fee for this month is Rs. 2,500. Account details: BOC 89201948 - Institute of Science." class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl p-3 text-xs text-slate-100 font-mono"></textarea>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Anti-Loop Cooldown (Minutes)</label>
+          <input type="number" name="cooldown_minutes" x-model="cooldown" min="1" max="1440" value="15" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white font-mono" />
+          <p class="text-[11px] text-slate-500 mt-1">Prevents repeated replies if the same parent sends the keyword multiple times rapidly.</p>
+        </div>
+
+        <div class="pt-2 flex items-center justify-end gap-3 border-t border-slate-800">
+          <button type="button" @click="showModal = false" class="px-4 py-2 text-xs font-bold text-slate-400 hover:text-white">Cancel</button>
+          <button type="submit" class="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs transition shadow-lg shadow-emerald-500/20">
+            Save Rule
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

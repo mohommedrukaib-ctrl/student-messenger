@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -48,7 +49,7 @@
 
   <!-- Sidebar Navigation -->
   <aside :class="drawerOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'"
-         class="fixed md:static inset-y-0 left-0 z-50 w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between transition-transform duration-300 ease-in-out shrink-0">
+         class="fixed md:static inset-y-0 left-0 z-40 w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between transition-transform duration-300 ease-in-out shrink-0">
     
     <div>
       <!-- Brand Logo -->
@@ -68,10 +69,39 @@
       </div>
 
       <!-- Nav Items -->
+   
+      <!-- Nav Items -->
       <nav class="p-3 space-y-1.5">
         <a href="{% url 'dashboard' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'dashboard' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
           <i data-lucide="zap" class="w-4 h-4"></i>
-          <span>Dashboard & Quick Send</span>
+          <span>Dashboard & Overview</span>
+        </a>
+
+        <a href="{% url 'analytics' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'analytics' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
+          <span>Analytics & Heatmap</span>
+        </a>
+
+        <a href="{% url 'attendance' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'attendance' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="scan-line" class="w-4 h-4"></i>
+          <span>Attendance Kiosk</span>
+        </a>
+
+        <a href="{% url 'inbox' %}" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if 'inbox' in request.resolver_match.url_name %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <div class="flex items-center gap-3">
+            <i data-lucide="message-square" class="w-4 h-4"></i>
+            <span>Inbox & 1-to-1 Chat</span>
+          </div>
+        </a>
+
+        <a href="{% url 'autoreply' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'autoreply' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="bot" class="w-4 h-4"></i>
+          <span>Auto-Reply Bot</span>
+        </a>
+
+        <a href="{% url 'schedules' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'schedules' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="calendar" class="w-4 h-4"></i>
+          <span>Recurring Schedules</span>
         </a>
 
         <a href="{% url 'campaigns' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'campaigns' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
@@ -79,26 +109,32 @@
           <span>Composer & Queue</span>
         </a>
 
+        <a href="{% url 'templates' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'templates' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="file-text" class="w-4 h-4"></i>
+          <span>Message Templates</span>
+        </a>
+
         <a href="{% url 'students' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'students' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
           <i data-lucide="users" class="w-4 h-4"></i>
-          <span>Students & CSV</span>
+          <span>Student Directory</span>
         </a>
 
         <a href="{% url 'groups' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'groups' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="folder-kanban" class="w-4 h-4"></i>
+          <i data-lucide="folder" class="w-4 h-4"></i>
           <span>Classes & Groups</span>
         </a>
 
         <a href="{% url 'devices' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'devices' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
           <i data-lucide="smartphone" class="w-4 h-4"></i>
-          <span>Android Setup</span>
+          <span>Android Gateway</span>
         </a>
       </nav>
+
+
     </div>
 
     <!-- Bottom Operator & Server Info -->
     <div class="p-3 border-t border-slate-800 bg-slate-900/80 space-y-3">
-      <!-- Operator Profile -->
       <div class="flex items-center justify-between px-2">
         <div class="flex items-center gap-2.5">
           <div class="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-xs uppercase border border-emerald-500/30">
@@ -114,7 +150,6 @@
         </a>
       </div>
 
-      <!-- LAN details -->
       <div class="pt-2 border-t border-slate-800 text-[11px] text-slate-400 space-y-1 px-2">
         <div class="flex items-center justify-between">
           <span>LAN IP:</span>
@@ -127,7 +162,7 @@
   <!-- Main Content Wrapper -->
   <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
     
-    <!-- Top Mobile Navigation Bar -->
+    <!-- Top Header Bar with Live Gateway & Battery Telemetry -->
     <header class="h-14 border-b border-slate-800 bg-slate-900/60 flex items-center justify-between px-4 md:px-8 shrink-0">
       <div class="flex items-center gap-3">
         <button @click="drawerOpen = true" class="md:hidden p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800">
@@ -135,13 +170,24 @@
         </button>
         <div class="flex items-center gap-2">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span class="text-xs font-bold text-slate-200">Gateway Active</span>
+          <span class="text-xs font-bold text-slate-200">Gateway Online</span>
         </div>
       </div>
 
-      <div class="flex items-center gap-2 text-xs font-medium text-slate-400">
-        <i data-lucide="shield-check" class="w-4 h-4 text-emerald-400"></i>
-        <span class="hidden sm:inline">Zero-Cost Gateway Online</span>
+      <!-- Telemetry Info -->
+      <div class="flex items-center gap-3 text-xs font-medium text-slate-300">
+        {% if primary_device %}
+        <div class="flex items-center gap-2 bg-slate-950 border border-slate-800 px-2.5 py-1 rounded-lg">
+          <span class="text-slate-400 font-mono">{{ primary_device.name }}</span>
+          <span class="text-slate-600">|</span>
+          <span class="flex items-center gap-1 text-emerald-400 font-bold">
+            <i data-lucide="battery" class="w-3.5 h-3.5"></i> {{ primary_device.battery_level }}%
+            {% if primary_device.is_charging %}<i data-lucide="zap" class="w-3 h-3 text-amber-400"></i>{% endif %}
+          </span>
+          <span class="text-slate-600">|</span>
+          <span class="text-slate-400 font-mono">{{ primary_device.battery_temp }}°C</span>
+        </div>
+        {% endif %}
       </div>
     </header>
 
@@ -161,6 +207,13 @@
     </main>
   </div>
 
+  <!-- Global Modal for Live Job Logs & WhatsApp Fallback -->
+  <div id="global-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm hidden" onclick="if(event.target === this) this.classList.add('hidden')">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-4xl mx-4 shadow-2xl overflow-hidden" id="global-modal-content">
+      <!-- Content dynamically loaded via HTMX -->
+    </div>
+  </div>
+
   <script>
     function rootApp() {
       return {
@@ -174,24 +227,10 @@
         },
         removeToast(id) {
           this.toasts = this.toasts.filter(t => t.id !== id);
-        },
-        playChime() {
-          try {
-            const ctx = new (window.AudioContext || window.webkitAudioContext)();
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-            osc.frequency.setValueAtTime(880, ctx.currentTime + 0.1);
-            gain.gain.setValueAtTime(0.12, ctx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-            osc.start();
-            osc.stop(ctx.currentTime + 0.35);
-          } catch(e) {}
         }
       }
     }
   </script>
 </body>
 </html>
+

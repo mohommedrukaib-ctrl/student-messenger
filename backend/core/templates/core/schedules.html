@@ -1,0 +1,135 @@
+
+{% extends "core/base.html" %}
+{% block content %}
+<div class="space-y-6" x-data="{ showModal: false, freq: 'monthly' }">
+  <!-- Header -->
+  <div class="flex items-center justify-between">
+    <div>
+      <h2 class="text-2xl font-bold tracking-tight">Recurring Scheduled Broadcasts</h2>
+      <p class="text-sm text-slate-400">Automated monthly fee reminders and weekly class timetables with zero cron fees.</p>
+    </div>
+    <button @click="showModal = true" class="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-sm transition flex items-center gap-2 shadow-lg shadow-emerald-500/20">
+      <i data-lucide="plus" class="w-4 h-4"></i> New Recurring Rule
+    </button>
+  </div>
+
+  <!-- Schedules Grid -->
+  <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+    {% for s in schedules %}
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 hover:border-slate-700 transition">
+      <div class="flex items-start justify-between">
+        <div>
+          <h3 class="font-bold text-white text-base">{{ s.title }}</h3>
+          <p class="text-xs text-emerald-400 font-mono mt-0.5">{{ s.get_frequency_display }} at {{ s.time_of_day|time:"h:i A" }}</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <form method="post" class="inline">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="toggle_schedule" />
+            <input type="hidden" name="schedule_id" value="{{ s.id }}" />
+            <button type="submit" class="p-1.5 rounded-lg border {% if s.is_active %}border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/20{% else %}border-slate-700 text-slate-500 hover:bg-slate-800{% endif %} transition text-xs">
+              <i data-lucide="power" class="w-3.5 h-3.5"></i>
+            </button>
+          </form>
+          <form method="post" class="inline" onsubmit="return confirm('Delete this recurring schedule?');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="delete_schedule" />
+            <input type="hidden" name="schedule_id" value="{{ s.id }}" />
+            <button type="submit" class="p-1.5 rounded-lg border border-rose-500/40 text-rose-400 hover:bg-rose-500/20 transition text-xs">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs text-slate-200 font-mono whitespace-pre-wrap">
+        {{ s.message_template }}
+      </div>
+
+      <div class="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-800/80">
+        <span>Target: <strong>{{ s.target_group.name|default:"All Students" }}</strong></span>
+        <span>Last Run: {{ s.last_run|date:"M j, h:i A"|default:"Never" }}</span>
+      </div>
+    </div>
+    {% empty %}
+    <div class="col-span-full py-16 text-center bg-slate-900 border border-dashed border-slate-800 rounded-2xl">
+      <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto mb-3 text-slate-500">
+        <i data-lucide="calendar" class="w-6 h-6"></i>
+      </div>
+      <h3 class="font-bold text-slate-300">No Recurring Schedules</h3>
+      <p class="text-xs text-slate-500 max-w-sm mx-auto mt-1 mb-4">Set up an automated monthly fee reminder (e.g. 1st of every month at 9:00 AM) that runs without manual clicks.</p>
+      <button @click="showModal = true" class="px-4 py-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-xl text-xs font-bold hover:bg-emerald-500/30 transition">
+        + Create First Schedule
+      </button>
+    </div>
+    {% endfor %}
+  </div>
+
+  <!-- Create Modal -->
+  <div x-show="showModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" style="display: none;" @keydown.escape.window="showModal = false">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl" @click.away="showModal = false">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="font-bold text-lg text-white flex items-center gap-2">
+          <i data-lucide="calendar-plus" class="w-5 h-5 text-emerald-400"></i> New Recurring Schedule
+        </h3>
+        <button @click="showModal = false" class="text-slate-400 hover:text-white">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <form method="post" class="space-y-4">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="create_schedule" />
+
+        <div>
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Schedule Title</label>
+          <input type="text" name="title" placeholder="e.g. Monthly Tuition Fee Reminder" required class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Frequency</label>
+            <select name="frequency" x-model="freq" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
+              <option value="monthly">Monthly</option>
+              <option value="weekly">Weekly</option>
+              <option value="daily">Daily</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Send Time</label>
+            <input type="time" name="time_of_day" value="09:00" required class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white font-mono" />
+          </div>
+        </div>
+
+        <div x-show="freq === 'monthly'">
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Day of Month (1 - 28)</label>
+          <input type="number" name="day_of_month" min="1" max="28" value="1" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white font-mono" />
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Target Group</label>
+          <select name="group_id" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
+            <option value="">All Registered Students</option>
+            {% for g in groups %}
+              <option value="{{ g.id }}">{{ g.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Message Content</label>
+          <textarea name="message_template" rows="3" required placeholder="Dear Parent, monthly fee for {class_name} is due. Please settle before 10th." class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl p-3 text-xs text-slate-100 font-mono"></textarea>
+        </div>
+
+        <div class="pt-2 flex items-center justify-end gap-3 border-t border-slate-800">
+          <button type="button" @click="showModal = false" class="px-4 py-2 text-xs font-bold text-slate-400 hover:text-white">Cancel</button>
+          <button type="submit" class="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs transition shadow-lg shadow-emerald-500/20">
+            Save Schedule
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
+

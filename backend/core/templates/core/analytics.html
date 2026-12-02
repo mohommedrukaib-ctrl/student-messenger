@@ -1,0 +1,98 @@
+
+{% extends "core/base.html" %}
+{% block content %}
+<div class="space-y-6">
+  <!-- Header -->
+  <div class="flex items-center justify-between">
+    <div>
+      <h2 class="text-2xl font-bold tracking-tight">Visual Analytics & Carrier Heatmap</h2>
+      <p class="text-sm text-slate-400">Carrier distribution, 24-hour volume throughput, and hardware health metrics.</p>
+    </div>
+  </div>
+
+  <!-- Stat Badges -->
+  <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+      <span class="text-xs text-slate-400 font-medium uppercase tracking-wider">24h Delivered</span>
+      <p class="text-2xl font-black text-emerald-400 mt-1 font-mono">{{ delivered_count }}</p>
+    </div>
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+      <span class="text-xs text-slate-400 font-medium uppercase tracking-wider">24h Failed</span>
+      <p class="text-2xl font-black text-rose-400 mt-1 font-mono">{{ failed_count }}</p>
+    </div>
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+      <span class="text-xs text-slate-400 font-medium uppercase tracking-wider">Active Devices</span>
+      <p class="text-2xl font-black text-teal-400 mt-1 font-mono">{{ devices.count }}</p>
+    </div>
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+      <span class="text-xs text-slate-400 font-medium uppercase tracking-wider">Gateway Infrastructure Cost</span>
+      <p class="text-2xl font-black text-amber-400 mt-1 font-mono">Rs. 0</p>
+    </div>
+  </div>
+
+  <!-- Charts Grid -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <!-- Sri Lankan Carrier Split Donut -->
+    <div class="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+      <h3 class="font-bold text-base text-white flex items-center gap-2">
+        <i data-lucide="pie-chart" class="w-5 h-5 text-emerald-400"></i> Sri Lankan Carrier Distribution
+      </h3>
+      <div class="h-64 flex items-center justify-center">
+        <canvas id="carrierChart"></canvas>
+      </div>
+    </div>
+
+    <!-- Keyword Trigger Leaderboard -->
+    <div class="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+      <h3 class="font-bold text-base text-white flex items-center gap-2">
+        <i data-lucide="bot" class="w-5 h-5 text-emerald-400"></i> Top Auto-Reply Trigger Keywords
+      </h3>
+      <div class="space-y-3 pt-2">
+        {% for kw in top_keywords %}
+        <div class="flex items-center justify-between bg-slate-950 p-3 rounded-xl border border-slate-800">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+            <span class="font-mono font-bold text-sm text-white uppercase">{{ kw.keyword }}</span>
+          </div>
+          <span class="text-xs font-mono font-bold text-emerald-400">{{ kw.trigger_count }} Hits</span>
+        </div>
+        {% empty %}
+        <p class="text-xs text-slate-500 py-8 text-center">No keyword triggers logged yet.</p>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+  document.addEventListener('DOMContentLoaded', function() {
+    const ctx = document.getElementById('carrierChart').getContext('2d');
+    new Chart(ctx, {
+      type: 'doughnut',
+      data: {
+        labels: ['Dialog (077/076/074)', 'Mobitel (071/070)', 'Airtel (075)', 'Hutch (078/072)', 'Other'],
+        datasets: [{
+          data: [
+            {{ carrier_counts.Dialog }},
+            {{ carrier_counts.Mobitel }},
+            {{ carrier_counts.Airtel }},
+            {{ carrier_counts.Hutch }},
+            {{ carrier_counts.Other }}
+          ],
+          backgroundColor: ['#ef4444', '#3b82f6', '#dc2626', '#ea580c', '#64748b'],
+          borderWidth: 0
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'bottom', labels: { color: '#94a3b8', boxWidth: 12 } }
+        }
+      }
+    });
+  });
+</script>
+{% endblock %}
+

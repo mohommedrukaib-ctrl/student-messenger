@@ -1,0 +1,95 @@
+
+{% extends "core/base.html" %}
+{% block content %}
+<div class="h-[calc(100vh-10rem)] grid grid-cols-1 md:grid-cols-12 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-2xl">
+
+  <!-- Left Column: Student Conversations List -->
+  <div class="md:col-span-4 border-r border-slate-800 flex flex-col bg-slate-950/60">
+    <div class="p-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
+      <h3 class="font-bold text-sm text-white flex items-center gap-2">
+        <i data-lucide="message-square" class="w-4 h-4 text-emerald-400"></i> Conversations
+      </h3>
+      <span class="text-xs text-slate-400 font-mono">{{ students|length }} active</span>
+    </div>
+
+    <!-- Student List Scroll -->
+    <div class="overflow-y-auto flex-1 divide-y divide-slate-800/80">
+      {% for s in students %}
+      <a href="{% url 'inbox_student' s.id %}" class="p-3 block transition {% if selected_student.id == s.id %}bg-emerald-500/10 border-l-4 border-emerald-500{% else %}hover:bg-slate-900/60{% endif %}">
+        <div class="flex items-center justify-between">
+          <span class="font-bold text-xs text-white truncate">{{ s.full_name }}</span>
+          {% if s.is_opted_out %}
+          <span class="text-[10px] bg-rose-950 text-rose-400 border border-rose-800 px-1.5 py-0.2 rounded">OPTED OUT</span>
+          {% endif %}
+        </div>
+        <div class="flex items-center justify-between mt-1 text-[11px] text-slate-400 font-mono">
+          <span>{{ s.phone_e164 }}</span>
+          <span>{{ s.class_name|default:"General" }}</span>
+        </div>
+      </a>
+      {% empty %}
+      <div class="p-8 text-center text-slate-500 text-xs">
+        No conversation history found.
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- Right Column: Active Conversation & Reply Box -->
+  <div class="md:col-span-8 flex flex-col bg-slate-950 justify-between">
+    {% if selected_student %}
+    <!-- Chat Header -->
+    <div class="p-3.5 border-b border-slate-800 bg-slate-900/80 flex items-center justify-between">
+      <div>
+        <h4 class="font-bold text-sm text-white">{{ selected_student.full_name }}</h4>
+        <span class="text-xs text-emerald-400 font-mono">{{ selected_student.phone_e164 }}</span>
+      </div>
+      <a href="https://wa.me/{{ selected_student.phone_e164|slice:'1:' }}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 text-xs font-bold text-emerald-300 bg-emerald-950/80 border border-emerald-800 hover:bg-emerald-900 rounded-lg flex items-center gap-1.5 transition">
+        <i data-lucide="message-circle" class="w-3.5 h-3.5"></i> WhatsApp
+      </a>
+    </div>
+
+    <!-- Messages Bubbles -->
+    <div class="flex-1 overflow-y-auto p-4 space-y-3">
+      {% for msg in conversation %}
+      <div class="flex flex-col {% if msg.type == 'outbound' %}items-end{% else %}items-start{% endif %}">
+        <div class="max-w-md rounded-2xl px-4 py-2.5 text-xs shadow-md {% if msg.type == 'outbound' %}bg-emerald-600 text-white rounded-br-none{% else %}bg-slate-800 text-slate-100 rounded-bl-none border border-slate-700{% endif %}">
+          <p class="whitespace-pre-line">{{ msg.body }}</p>
+        </div>
+        <div class="flex items-center gap-1.5 mt-1 text-[10px] text-slate-400 font-mono px-1">
+          <span>{{ msg.timestamp|date:"M d, H:i" }}</span>
+          {% if msg.type == 'outbound' %}
+          <span>• Slot {{ msg.sim_slot }}</span>
+          <span class="font-bold {% if msg.status == 'delivered' %}text-emerald-400{% elif msg.status == 'failed' %}text-rose-400{% else %}text-amber-400{% endif %}">[{{ msg.status|upper }}]</span>
+          {% endif %}
+        </div>
+      </div>
+      {% empty %}
+      <div class="text-center py-12 text-slate-500 text-xs">
+        No messages yet. Send an instant reply below.
+      </div>
+      {% endfor %}
+    </div>
+
+    <!-- Instant Reply Box -->
+    <form method="post" action="{% url 'send_direct_sms' %}" class="p-3 border-t border-slate-800 bg-slate-900 flex items-center gap-2">
+      {% csrf_token %}
+      <input type="hidden" name="student_id" value="{{ selected_student.id }}" />
+      <select name="sim_slot" class="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-slate-200 focus:outline-none">
+        <option value="1">SIM 1</option>
+        <option value="2">SIM 2</option>
+      </select>
+      <input type="text" name="message" placeholder="Type a direct SMS message to {{ selected_student.full_name }}..." required class="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500" />
+      <button type="submit" class="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-1.5 transition">
+        <i data-lucide="send" class="w-3.5 h-3.5"></i> Send
+      </button>
+    </form>
+    {% else %}
+    <div class="flex-1 flex items-center justify-center text-slate-500 text-xs">
+      Select a student from the left column to view conversations.
+    </div>
+    {% endif %}
+  </div>
+
+</div>
+{% endblock %}

@@ -1,6 +1,8 @@
+
+
 import uuid
 from typing import List, Optional, Dict, Any
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from django.db import transaction
 from django.db.models import Q
@@ -9,18 +11,25 @@ from django.utils import timezone
 from ninja import NinjaAPI, Schema
 from ninja.security import HttpBearer
 
-# Dynamic compatibility for Device / AndroidDevice model
-try:
-    from .models import Device
-except ImportError:
-    from .models import AndroidDevice as Device
+from .models import (
+    Device,
+    Campaign,
+    SendingJob,
+    Student,
+    InboundMessage,
+    AutoReplyRule,
+    RecurringSchedule,
+)
+from .utils import (
+    detect_sri_lankan_carrier,
+    normalize_sri_lankan_phone,
+    render_personalized_message,
+)
 
-from .models import Campaign, SendingJob, Student
-from .utils import detect_sri_lankan_carrier
 
 api = NinjaAPI(
     title="Student Messenger Gateway API",
-    version="2.0.0",
+    version="2.3.0",
     description="High-performance, zero-cost Android SMS Companion Gateway API",
 )
 
@@ -34,9 +43,9 @@ class DeviceBearer(HttpBearer):
             return None
         device = Device.objects.filter(device_token=token).first()
         if device:
-            # Update heartbeat timestamp
             device.last_seen = timezone.now()
-            device.save(update_fields=["last_seen"])
+            device.is_online = True
+            device.save(update_fields=["last_seen", "is_online"])
             return device
         return None
 
@@ -69,7 +78,9 @@ class DeviceRegisterResponse(Schema):
 
 
 class HeartbeatSchema(Schema):
-    battery_level: Optional[int] = None
+    battery_level: Optional[int] = 100
+    battery_temp: Optional[float] = 25.0
+    is_charging: Optional[bool] = False
     sim_slots_active: Optional[int] = None
 
 
@@ -99,8 +110,14 @@ class JobClaimResponse(Schema):
 
 
 class JobResultPayload(Schema):
-    status: str  # 'delivered' or 'failed'
+    status: str
     error_message: Optional[str] = ""
+
+
+class InboundSmsPayload(Schema):
+    sender: str
+    message: str
+    timestamp: Optional[int] = None
 
 
 class GenericStatusResponse(Schema):
@@ -109,11 +126,66 @@ class GenericStatusResponse(Schema):
 
 
 # ---------------------------------------------------------------------------
+# Recurring Schedule Processor (Runs on Heartbeat with 0 Cost)
+# ---------------------------------------------------------------------------
+def process_recurring_schedules(now: datetime):
+    today = now.date()
+    current_time = now.time()
+
+    active_schedules = RecurringSchedule.objects.filter(is_active=True)
+    for sched in active_schedules:
+        should_run = False
+
+        if sched.last_run and sched.last_run.date() == today:
+            continue
+
+        if current_time >= sched.time_of_day:
+            if sched.frequency == 'daily':
+                should_run = True
+            elif sched.frequency == 'weekly' and today.weekday() == sched.day_of_week:
+                should_run = True
+            elif sched.frequency == 'monthly' and today.day == sched.day_of_month:
+                should_run = True
+
+        if should_run:
+            with transaction.atomic():
+                campaign = Campaign.objects.create(
+                    title=f"[Auto] {sched.title} - {today.strftime('%b %d')}",
+                    message_template=sched.message_template,
+                    status="running",
+                    device=None,  # Pooled across all online phones
+                    sim_slot=sched.sim_slot,
+                )
+
+                students = sched.target_group.students.filter(is_active=True, is_opted_out=False) if sched.target_group else Student.objects.filter(is_active=True, is_opted_out=False)
+                jobs = []
+                for s in students:
+                    rendered = render_personalized_message(sched.message_template, student_or_name=s)
+                    jobs.append(
+                        SendingJob(
+                            campaign=campaign,
+                            student=s,
+                            phone_number=s.phone_e164,
+                            rendered_message=rendered,
+                            status="pending",
+                            priority=10,
+                        )
+                    )
+
+                if jobs:
+                    SendingJob.objects.bulk_create(jobs)
+                    campaign.total_recipients = len(jobs)
+                    campaign.save(update_fields=["total_recipients"])
+
+                sched.last_run = now
+                sched.save(update_fields=["last_run"])
+
+
+# ---------------------------------------------------------------------------
 # 1. Device Registration / Pairing
 # ---------------------------------------------------------------------------
 @api.post("/device/register", response=DeviceRegisterResponse)
 def register_device(request, payload: DeviceRegisterSchema):
-    # Verify pairing secret
     if payload.pairing_secret != "SM-2025":
         return api.create_response(
             request,
@@ -133,16 +205,17 @@ def register_device(request, payload: DeviceRegisterSchema):
             name=payload.name or payload.phone_model or "Android SMS Gateway",
             android_version=payload.android_version or "Android",
             device_token=token,
-            sim_cards=sim_data,
+            sim_cards_json=sim_data,
             last_seen=timezone.now(),
+            is_online=True,
         )
     else:
-        # Update existing device info
         if payload.name:
             device.name = payload.name
         device.android_version = payload.android_version or device.android_version
-        device.sim_cards = sim_data
+        device.sim_cards_json = sim_data
         device.last_seen = timezone.now()
+        device.is_online = True
         device.save()
 
     return {
@@ -155,24 +228,39 @@ def register_device(request, payload: DeviceRegisterSchema):
 
 
 # ---------------------------------------------------------------------------
-# 2. Heartbeat Keepalive
+# 2. Heartbeat & Live Telemetry Keepalive
 # ---------------------------------------------------------------------------
 @api.post("/device/heartbeat", response=HeartbeatResponse, auth=DeviceBearer())
 def device_heartbeat(request, payload: HeartbeatSchema):
     device = request.auth
     now = timezone.now()
 
-    # Unlock any scheduled campaigns whose scheduled time has passed
+    if payload.battery_level is not None:
+        device.battery_level = payload.battery_level
+    if payload.battery_temp is not None:
+        device.battery_temp = payload.battery_temp
+    if payload.is_charging is not None:
+        device.is_charging = payload.is_charging
+    device.last_seen = now
+    device.save(update_fields=["battery_level", "battery_temp", "is_charging", "last_seen"])
+
+    # Unlock scheduled broadcasts
     Campaign.objects.filter(
         status="scheduled",
         scheduled_at__isnull=False,
         scheduled_at__lte=now,
     ).update(status="running")
 
+    # Process Recurring Auto Schedules
+    try:
+        process_recurring_schedules(now)
+    except Exception:
+        pass
+
     active_campaigns = Campaign.objects.filter(status="running").count()
     pending_jobs = SendingJob.objects.filter(
-        status="pending", campaign__status="running"
-    ).count()
+        status="pending"
+    ).filter(Q(campaign__status="running") | Q(campaign__isnull=True)).count()
 
     return {
         "status": "healthy",
@@ -182,7 +270,7 @@ def device_heartbeat(request, payload: HeartbeatSchema):
 
 
 # ---------------------------------------------------------------------------
-# 3. Two-Phase Atomic Job Claiming (PostgreSQL & SQLite Safe)
+# 3. Two-Phase Atomic Multi-Device Job Claiming
 # ---------------------------------------------------------------------------
 @api.post("/device/jobs/claim", response=JobClaimResponse, auth=DeviceBearer())
 def claim_jobs(request, payload: JobClaimPayload):
@@ -191,28 +279,23 @@ def claim_jobs(request, payload: JobClaimPayload):
     batch_size = max(1, min(payload.batch_size or 1, 10))
 
     with transaction.atomic():
-        # Unlock scheduled campaigns whose time has passed
         Campaign.objects.filter(
             status="scheduled",
             scheduled_at__isnull=False,
             scheduled_at__lte=now,
         ).update(status="running")
 
-        # Phase 1: Select candidate IDs without table locks
         candidate_ids = list(
-            SendingJob.objects.filter(
-                status="pending",
-                campaign__status="running",
-            )
+            SendingJob.objects.filter(status="pending")
+            .filter(Q(campaign__status="running") | Q(campaign__isnull=True))
             .filter(Q(campaign__device__isnull=True) | Q(campaign__device=device))
-            .order_by("created_at")
+            .order_by("priority", "created_at")
             .values_list("id", flat=True)[:batch_size]
         )
 
         if not candidate_ids:
             return {"jobs": []}
 
-        # Phase 2: Lock ONLY the SendingJob rows (no nullable outer joins on student)
         claimed_jobs = list(
             SendingJob.objects.select_for_update(of=("self",), skip_locked=True)
             .filter(id__in=candidate_ids, status="pending")
@@ -229,13 +312,9 @@ def claim_jobs(request, payload: JobClaimPayload):
             job.claimed_at = now
 
             carrier_info = detect_sri_lankan_carrier(job.phone_number)
-            carrier_name = carrier_info.get("carrier", "Cellular")
+            carrier_name = carrier_info.get("name", "Cellular")
 
-            # SIM Slot Routing Logic:
-            # 0 = Smart Auto-Route (Dialog -> SIM 1, Mobitel -> SIM 2)
-            # 1 = SIM 1
-            # 2 = SIM 2
-            camp_sim = job.campaign.sim_slot
+            camp_sim = job.campaign.sim_slot if job.campaign else 0
             if camp_sim == 0:
                 assigned_sim = carrier_info.get("recommended_sim", 1)
             elif camp_sim in (1, 2):
@@ -243,12 +322,9 @@ def claim_jobs(request, payload: JobClaimPayload):
             else:
                 assigned_sim = device.selected_sim_slot or 1
 
-            if hasattr(job, "assigned_sim_slot"):
-                job.assigned_sim_slot = assigned_sim
+            job.assigned_sim_slot = assigned_sim
+            job.save(update_fields=["status", "claimed_at", "assigned_sim_slot"])
 
-            job.save(update_fields=["status", "claimed_at"] + (["assigned_sim_slot"] if hasattr(job, "assigned_sim_slot") else []))
-
-            # Retrieve student name safely from payload or relationship
             student_name = "Student"
             if job.student_id:
                 student_obj = Student.objects.filter(id=job.student_id).first()
@@ -278,47 +354,125 @@ def claim_jobs(request, payload: JobClaimPayload):
 
 
 # ---------------------------------------------------------------------------
-# 4. Job Result Delivery Reporting
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# 4. Job Result Delivery Reporting (Safe Model Field Handling)
+# 4. Delivery Result Reporting
 # ---------------------------------------------------------------------------
 @api.post("/device/jobs/{job_id}/result", response=GenericStatusResponse, auth=DeviceBearer())
 def report_job_result(request, job_id: str, payload: JobResultPayload):
     job = get_object_or_404(SendingJob, id=job_id)
 
     status_val = payload.status.lower()
-    update_fields = ["status", "error_message"]
+    update_fields = ["status", "error_message", "completed_at"]
 
     if status_val in ("delivered", "submitted"):
         job.status = "delivered"
         job.error_message = ""
-        # Check if timestamp fields exist before saving
-        if hasattr(job, "delivered_at"):
-            job.delivered_at = timezone.now()
-            update_fields.append("delivered_at")
-        elif hasattr(job, "sent_at"):
-            job.sent_at = timezone.now()
-            update_fields.append("sent_at")
     else:
         job.status = "failed"
         job.error_message = payload.error_message or "Radio dispatch failure"
 
+    job.completed_at = timezone.now()
     job.save(update_fields=update_fields)
 
-    # Update campaign counter aggregations
-    campaign = job.campaign
-    delivered = campaign.jobs.filter(status__in=["delivered", "submitted"]).count()
-    failed = campaign.jobs.filter(status="failed").count()
-    pending = campaign.jobs.filter(status__in=["pending", "claimed"]).count()
+    if job.campaign:
+        campaign = job.campaign
+        delivered = campaign.jobs.filter(status__in=["delivered", "submitted"]).count()
+        failed = campaign.jobs.filter(status="failed").count()
+        pending = campaign.jobs.filter(status__in=["pending", "claimed"]).count()
 
-    campaign.sent_count = delivered
-    campaign.failed_count = failed
+        campaign.sent_count = delivered
+        campaign.failed_count = failed
 
-    if pending == 0 and campaign.status == "running":
-        campaign.status = "completed"
+        if pending == 0 and campaign.status == "running":
+            campaign.status = "completed"
 
-    campaign.save(update_fields=["sent_count", "failed_count", "status"])
+        campaign.save(update_fields=["sent_count", "failed_count", "status"])
 
     return {"status": "ok", "message": f"Job {job_id} updated to {job.status}"}
+
+
+# ---------------------------------------------------------------------------
+# 5. Inbound SMS Sync + Smart Auto-Reply Engine
+# ---------------------------------------------------------------------------
+@api.post("/device/inbox/sync", response=GenericStatusResponse, auth=DeviceBearer())
+def sync_inbound_sms(request, payload: InboundSmsPayload):
+    device = request.auth
+    raw_body = payload.message.strip()
+    body_upper = raw_body.upper()
+    norm_phone = normalize_sri_lankan_phone(payload.sender) or payload.sender
+    student = Student.objects.filter(phone_e164=norm_phone).first()
+
+    is_stop = body_upper in ("STOP", "UNSUBSCRIBE", "OPT OUT", "OPTOUT", "BLOCK")
+    if is_stop and student:
+        student.is_opted_out = True
+        student.opted_out_at = timezone.now()
+        student.save(update_fields=["is_opted_out", "opted_out_at"])
+
+    inbound_record = InboundMessage.objects.create(
+        device=device,
+        student=student,
+        sender_phone=norm_phone,
+        message_body=raw_body,
+        is_opt_out=is_stop,
+    )
+
+    if is_stop:
+        return {"status": "ok", "message": "Opt-out recorded"}
+
+    active_rules = AutoReplyRule.objects.filter(is_active=True)
+    matched_rule = None
+
+    for rule in active_rules:
+        kw = rule.keyword.strip().upper()
+        if not kw:
+            continue
+        if rule.match_type == "exact" and body_upper == kw:
+            matched_rule = rule
+            break
+        elif rule.match_type == "starts_with" and body_upper.startswith(kw):
+            matched_rule = rule
+            break
+        elif rule.match_type == "contains" and kw in body_upper:
+            matched_rule = rule
+            break
+
+    if matched_rule:
+        now = timezone.now()
+        cooldown_cutoff = now - timedelta(minutes=matched_rule.cooldown_minutes)
+
+        recent_reply = SendingJob.objects.filter(
+            phone_number=norm_phone,
+            created_at__gte=cooldown_cutoff,
+            inbound_trigger__isnull=False,
+        ).exists()
+
+        if not recent_reply:
+            student_context = {
+                "name": student.full_name.split()[0] if student and student.full_name else "Student/Parent",
+                "full_name": student.full_name if student else "Parent",
+                "phone": norm_phone,
+                "class_name": student.class_name if student else "General",
+            }
+            reply_text = render_personalized_message(matched_rule.response_template, student_context)
+
+            carrier_info = detect_sri_lankan_carrier(norm_phone)
+            assigned_sim = carrier_info.get("recommended_sim", 1)
+
+            reply_job = SendingJob.objects.create(
+                campaign=None,
+                student=student,
+                phone_number=norm_phone,
+                rendered_message=reply_text,
+                assigned_sim_slot=assigned_sim,
+                status="pending",
+                priority=1,  # Top priority
+            )
+
+            inbound_record.auto_replied = True
+            inbound_record.reply_job = reply_job
+            inbound_record.save(update_fields=["auto_replied", "reply_job"])
+
+            matched_rule.trigger_count += 1
+            matched_rule.save(update_fields=["trigger_count"])
+
+    return {"status": "ok", "message": "Inbound SMS processed"}
 
