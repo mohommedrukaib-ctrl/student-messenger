@@ -12,4 +12,5 @@ python manage.py makemigrations core
 python manage.py migrate
 echo Starting Student Messenger Server on 0.0.0.0:8000...
 python manage.py runserver 0.0.0.0:8000
+python manage.py collectstatic --noinput
 pause
