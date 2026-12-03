@@ -56,7 +56,7 @@ export default function App() {
   const [serverMode, setServerMode] = useState<ServerMode>('wifi');
   const [wifiUrl, setWifiUrl] = useState('http://192.168.1.80:8000');
   const [usbUrl] = useState('http://127.0.0.1:8000');
-  const [remoteUrl, setRemoteUrl] = useState('https://your-tunnel.trycloudflare.com');
+const [remoteUrl, setRemoteUrl] = useState('https://rukaib.pythonanywhere.com');
 
   const [deviceName, setDeviceName] = useState(getAutoDetectedPhoneName());
   const [pairingSecret, setPairingSecret] = useState('SM-2025');
