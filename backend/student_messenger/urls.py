@@ -19,6 +19,13 @@ urlpatterns = [
     path('attendance/', views.attendance_view, name='attendance'),
     path('attendance/record/', views.record_attendance, name='record_attendance'),
 
+    # Feature 1: Exam Marks & Report Card Broadcaster
+    path('exams/', views.exams_view, name='exams'),
+    path('exams/sample-csv/', views.export_exam_sample_csv, name='export_exam_sample_csv'),
+
+    # Feature 2: Monthly Fee Management & Instant Receipts
+    path('fees/', views.fees_view, name='fees'),
+
     # Recurring Schedules
     path('schedules/', views.schedules_view, name='schedules'),
 
@@ -50,3 +57,4 @@ urlpatterns = [
     # Android API Gateway
     path('api/', api.urls),
 ]
+

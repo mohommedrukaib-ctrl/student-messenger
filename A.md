@@ -1,20 +1,10 @@
-We will deliver all 4 features systematically:
-
-1. **Quick Attendance / Student ID Barcode Kiosk & Instant SMS Alert** 🪪
-2. **Recurring Automated Fee / Broadcast Scheduler Engine** (triggers automatically via Heartbeat with zero-cost background polling) 📅
-3. **Visual Analytics & Sri Lankan Carrier Heatmap Dashboard** (Chart.js) 📊
-4. **Canned SMS Templates & Quick-Insert Manager** 📝
+Here is the complete implementation for **Exam Marks & Report Card SMS Broadcaster** and **Monthly Fee Management & Instant SMS Receipts**.
 
 ---
 
-### Step 1: Update `backend/core/models.py`
+### 1. Updated `backend/core/models.py`
 
-In `models.py`, we add:
-* `index_number` to `Student` for barcode scanner / student ID card lookups.
-* `AttendanceRecord` to log arrival/departure timestamps and link to the instant dispatched SMS job.
-* `RecurringSchedule` for automated daily/weekly/monthly broadcasts (e.g. fee reminders).
-
-Replace your **`backend/core/models.py`** with the complete code below:
+Add the `Exam`, `ExamRecord`, and `FeePayment` models. Replace `backend/core/models.py` with:
 
 ```python
 import uuid
@@ -149,7 +139,7 @@ class SendingJob(models.Model):
     custom_payload = models.JSONField(default=dict, blank=True)
     assigned_sim_slot = models.IntegerField(default=1)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', db_index=True)
-    priority = models.IntegerField(default=10, db_index=True)  # 1 = Instant/Attendance/AutoReply, 5 = Direct SMS, 10 = Broadcast
+    priority = models.IntegerField(default=10, db_index=True)  # 1 = Instant/Receipts/Attendance, 5 = Direct, 10 = Broadcast
     retry_count = models.IntegerField(default=0)
     error_message = models.TextField(blank=True, default='')
     claimed_at = models.DateTimeField(null=True, blank=True)
@@ -285,517 +275,74 @@ class RecurringSchedule(models.Model):
 
     def __str__(self):
         return f"{self.title} [{self.frequency}]"
+
+
+# ---------------------------------------------------------------------------
+# Feature 1: Exam & Marks Broadcaster Models
+# ---------------------------------------------------------------------------
+class Exam(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=150, help_text="e.g. 2026 Term 1 Physics Exam")
+    class_name = models.CharField(max_length=100, blank=True, default='')
+    exam_date = models.DateField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-exam_date', '-created_at']
+
+    def __str__(self):
+        return f"{self.title} ({self.class_name or 'General'})"
+
+
+class ExamRecord(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    exam = models.ForeignKey(Exam, on_delete=models.CASCADE, related_name='records')
+    student = models.ForeignKey(Student, on_delete=models.SET_NULL, null=True, blank=True, related_name='exam_records')
+    index_number = models.CharField(max_length=50, blank=True, default='')
+    student_name = models.CharField(max_length=150)
+    phone_number = models.CharField(max_length=20)
+    marks_json = models.JSONField(default=dict, blank=True)
+    total = models.CharField(max_length=50, blank=True, default='')
+    rank = models.CharField(max_length=50, blank=True, default='')
+    grade = models.CharField(max_length=20, blank=True, default='')
+    sms_job = models.ForeignKey(SendingJob, on_delete=models.SET_NULL, null=True, blank=True, related_name='exam_entry')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['rank', 'student_name']
+
+    def __str__(self):
+        return f"{self.student_name} - {self.exam.title} (Rank: {self.rank or 'N/A'})"
+
+
+# ---------------------------------------------------------------------------
+# Feature 2: Monthly Fee Management & Receipt Models
+# ---------------------------------------------------------------------------
+class FeePayment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='fee_payments')
+    receipt_number = models.CharField(max_length=50, unique=True, db_index=True)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    month = models.CharField(max_length=50, help_text="e.g. May 2026", db_index=True)
+    class_name = models.CharField(max_length=100, blank=True, default='')
+    payment_method = models.CharField(max_length=30, default='Cash')
+    note = models.TextField(blank=True, default='')
+    payment_date = models.DateTimeField(default=timezone.now, db_index=True)
+    sms_job = models.ForeignKey(SendingJob, on_delete=models.SET_NULL, null=True, blank=True, related_name='fee_receipt')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-payment_date']
+
+    def __str__(self):
+        return f"Receipt #{self.receipt_number} - {self.student.full_name} (Rs. {self.amount})"
 ```
 
 ---
 
-### Step 2: Update `backend/core/api.py`
+### 2. Updated `backend/core/views.py`
 
-In `api.py`, we enhance the heartbeat endpoint so every 10-second ping from the Android phone checks for scheduled broadcasts AND evaluates **Recurring Schedules** (triggering automated monthly fee reminders or class broadcasts automatically with **zero paid cron services**).
-
-Replace your **`backend/core/api.py`** with this updated code:
-
-```python
-import uuid
-from typing import List, Optional, Dict, Any
-from datetime import datetime, timedelta
-
-from django.db import transaction
-from django.db.models import Q
-from django.shortcuts import get_object_or_404
-from django.utils import timezone
-from ninja import NinjaAPI, Schema
-from ninja.security import HttpBearer
-
-from .models import (
-    Device,
-    Campaign,
-    SendingJob,
-    Student,
-    InboundMessage,
-    AutoReplyRule,
-    RecurringSchedule,
-)
-from .utils import (
-    detect_sri_lankan_carrier,
-    normalize_sri_lankan_phone,
-    render_personalized_message,
-)
-
-
-api = NinjaAPI(
-    title="Student Messenger Gateway API",
-    version="2.3.0",
-    description="High-performance, zero-cost Android SMS Companion Gateway API",
-)
-
-
-# ---------------------------------------------------------------------------
-# Security / Bearer Authentication
-# ---------------------------------------------------------------------------
-class DeviceBearer(HttpBearer):
-    def authenticate(self, request, token):
-        if not token:
-            return None
-        device = Device.objects.filter(device_token=token).first()
-        if device:
-            device.last_seen = timezone.now()
-            device.is_online = True
-            device.save(update_fields=["last_seen", "is_online"])
-            return device
-        return None
-
-
-# ---------------------------------------------------------------------------
-# Schemas
-# ---------------------------------------------------------------------------
-class SimCardSchema(Schema):
-    slotIndex: int
-    subscriptionId: int
-    carrierName: str
-    number: Optional[str] = ""
-
-
-class DeviceRegisterSchema(Schema):
-    name: str
-    android_version: Optional[str] = "Android"
-    phone_model: Optional[str] = ""
-    pairing_secret: str
-    existing_token: Optional[str] = None
-    sim_cards: Optional[List[SimCardSchema]] = []
-
-
-class DeviceRegisterResponse(Schema):
-    status: str
-    device_token: str
-    name: str
-    selected_sim_slot: int
-    send_delay_ms: int
-
-
-class HeartbeatSchema(Schema):
-    battery_level: Optional[int] = 100
-    battery_temp: Optional[float] = 25.0
-    is_charging: Optional[bool] = False
-    sim_slots_active: Optional[int] = None
-
-
-class HeartbeatResponse(Schema):
-    status: str
-    active_campaigns: int
-    pending_jobs_count: int
-
-
-class JobClaimPayload(Schema):
-    batch_size: Optional[int] = 1
-    sim_slot: Optional[int] = 1
-
-
-class ClaimedJobItem(Schema):
-    job_id: str
-    phone_number: str
-    student_name: str
-    message: str
-    sim_slot: int
-    carrier: str
-    send_delay_ms: int
-
-
-class JobClaimResponse(Schema):
-    jobs: List[ClaimedJobItem]
-
-
-class JobResultPayload(Schema):
-    status: str
-    error_message: Optional[str] = ""
-
-
-class InboundSmsPayload(Schema):
-    sender: str
-    message: str
-    timestamp: Optional[int] = None
-
-
-class GenericStatusResponse(Schema):
-    status: str
-    message: Optional[str] = ""
-
-
-# ---------------------------------------------------------------------------
-# Recurring Schedule Processor (Runs on Heartbeat with 0 Cost)
-# ---------------------------------------------------------------------------
-def process_recurring_schedules(now: datetime):
-    today = now.date()
-    current_time = now.time()
-
-    active_schedules = RecurringSchedule.objects.filter(is_active=True)
-    for sched in active_schedules:
-        should_run = False
-
-        if sched.last_run and sched.last_run.date() == today:
-            continue
-
-        if current_time >= sched.time_of_day:
-            if sched.frequency == 'daily':
-                should_run = True
-            elif sched.frequency == 'weekly' and today.weekday() == sched.day_of_week:
-                should_run = True
-            elif sched.frequency == 'monthly' and today.day == sched.day_of_month:
-                should_run = True
-
-        if should_run:
-            with transaction.atomic():
-                campaign = Campaign.objects.create(
-                    title=f"[Auto] {sched.title} - {today.strftime('%b %d')}",
-                    message_template=sched.message_template,
-                    status="running",
-                    device=None,  # Pooled across all online phones
-                    sim_slot=sched.sim_slot,
-                )
-
-                students = sched.target_group.students.filter(is_active=True, is_opted_out=False) if sched.target_group else Student.objects.filter(is_active=True, is_opted_out=False)
-                jobs = []
-                for s in students:
-                    rendered = render_personalized_message(sched.message_template, student_or_name=s)
-                    jobs.append(
-                        SendingJob(
-                            campaign=campaign,
-                            student=s,
-                            phone_number=s.phone_e164,
-                            rendered_message=rendered,
-                            status="pending",
-                            priority=10,
-                        )
-                    )
-
-                if jobs:
-                    SendingJob.objects.bulk_create(jobs)
-                    campaign.total_recipients = len(jobs)
-                    campaign.save(update_fields=["total_recipients"])
-
-                sched.last_run = now
-                sched.save(update_fields=["last_run"])
-
-
-# ---------------------------------------------------------------------------
-# 1. Device Registration / Pairing
-# ---------------------------------------------------------------------------
-@api.post("/device/register", response=DeviceRegisterResponse)
-def register_device(request, payload: DeviceRegisterSchema):
-    if payload.pairing_secret != "SM-2025":
-        return api.create_response(
-            request,
-            {"detail": "Invalid pairing secret. Enter SM-2025 in the app."},
-            status=401,
-        )
-
-    device = None
-    if payload.existing_token:
-        device = Device.objects.filter(device_token=payload.existing_token).first()
-
-    sim_data = [s.dict() for s in (payload.sim_cards or [])]
-
-    if not device:
-        token = "dev_" + uuid.uuid4().hex[:28]
-        device = Device.objects.create(
-            name=payload.name or payload.phone_model or "Android SMS Gateway",
-            android_version=payload.android_version or "Android",
-            device_token=token,
-            sim_cards_json=sim_data,
-            last_seen=timezone.now(),
-            is_online=True,
-        )
-    else:
-        if payload.name:
-            device.name = payload.name
-        device.android_version = payload.android_version or device.android_version
-        device.sim_cards_json = sim_data
-        device.last_seen = timezone.now()
-        device.is_online = True
-        device.save()
-
-    return {
-        "status": "paired",
-        "device_token": device.device_token,
-        "name": device.name,
-        "selected_sim_slot": device.selected_sim_slot,
-        "send_delay_ms": getattr(device, "send_delay_ms", 2000),
-    }
-
-
-# ---------------------------------------------------------------------------
-# 2. Heartbeat & Live Telemetry Keepalive
-# ---------------------------------------------------------------------------
-@api.post("/device/heartbeat", response=HeartbeatResponse, auth=DeviceBearer())
-def device_heartbeat(request, payload: HeartbeatSchema):
-    device = request.auth
-    now = timezone.now()
-
-    if payload.battery_level is not None:
-        device.battery_level = payload.battery_level
-    if payload.battery_temp is not None:
-        device.battery_temp = payload.battery_temp
-    if payload.is_charging is not None:
-        device.is_charging = payload.is_charging
-    device.last_seen = now
-    device.save(update_fields=["battery_level", "battery_temp", "is_charging", "last_seen"])
-
-    # Unlock scheduled broadcasts
-    Campaign.objects.filter(
-        status="scheduled",
-        scheduled_at__isnull=False,
-        scheduled_at__lte=now,
-    ).update(status="running")
-
-    # Process Recurring Auto Schedules
-    try:
-        process_recurring_schedules(now)
-    except Exception:
-        pass
-
-    active_campaigns = Campaign.objects.filter(status="running").count()
-    pending_jobs = SendingJob.objects.filter(
-        status="pending"
-    ).filter(Q(campaign__status="running") | Q(campaign__isnull=True)).count()
-
-    return {
-        "status": "healthy",
-        "active_campaigns": active_campaigns,
-        "pending_jobs_count": pending_jobs,
-    }
-
-
-# ---------------------------------------------------------------------------
-# 3. Two-Phase Atomic Multi-Device Job Claiming
-# ---------------------------------------------------------------------------
-@api.post("/device/jobs/claim", response=JobClaimResponse, auth=DeviceBearer())
-def claim_jobs(request, payload: JobClaimPayload):
-    device = request.auth
-    now = timezone.now()
-    batch_size = max(1, min(payload.batch_size or 1, 10))
-
-    with transaction.atomic():
-        Campaign.objects.filter(
-            status="scheduled",
-            scheduled_at__isnull=False,
-            scheduled_at__lte=now,
-        ).update(status="running")
-
-        candidate_ids = list(
-            SendingJob.objects.filter(status="pending")
-            .filter(Q(campaign__status="running") | Q(campaign__isnull=True))
-            .filter(Q(campaign__device__isnull=True) | Q(campaign__device=device))
-            .order_by("priority", "created_at")
-            .values_list("id", flat=True)[:batch_size]
-        )
-
-        if not candidate_ids:
-            return {"jobs": []}
-
-        claimed_jobs = list(
-            SendingJob.objects.select_for_update(of=("self",), skip_locked=True)
-            .filter(id__in=candidate_ids, status="pending")
-            .select_related("campaign")
-        )
-
-        if not claimed_jobs:
-            return {"jobs": []}
-
-        response_items: List[ClaimedJobItem] = []
-
-        for job in claimed_jobs:
-            job.status = "claimed"
-            job.claimed_at = now
-
-            carrier_info = detect_sri_lankan_carrier(job.phone_number)
-            carrier_name = carrier_info.get("name", "Cellular")
-
-            camp_sim = job.campaign.sim_slot if job.campaign else 0
-            if camp_sim == 0:
-                assigned_sim = carrier_info.get("recommended_sim", 1)
-            elif camp_sim in (1, 2):
-                assigned_sim = camp_sim
-            else:
-                assigned_sim = device.selected_sim_slot or 1
-
-            job.assigned_sim_slot = assigned_sim
-            job.save(update_fields=["status", "claimed_at", "assigned_sim_slot"])
-
-            student_name = "Student"
-            if job.student_id:
-                student_obj = Student.objects.filter(id=job.student_id).first()
-                if student_obj and student_obj.full_name:
-                    student_name = student_obj.full_name
-            elif isinstance(job.custom_payload, dict):
-                student_name = (
-                    job.custom_payload.get("name")
-                    or job.custom_payload.get("full_name")
-                    or job.custom_payload.get("student_name")
-                    or "Student"
-                )
-
-            response_items.append(
-                ClaimedJobItem(
-                    job_id=str(job.id),
-                    phone_number=job.phone_number,
-                    student_name=student_name,
-                    message=job.rendered_message,
-                    sim_slot=assigned_sim,
-                    carrier=carrier_name,
-                    send_delay_ms=getattr(device, "send_delay_ms", 2000),
-                )
-            )
-
-        return {"jobs": response_items}
-
-
-# ---------------------------------------------------------------------------
-# 4. Delivery Result Reporting
-# ---------------------------------------------------------------------------
-@api.post("/device/jobs/{job_id}/result", response=GenericStatusResponse, auth=DeviceBearer())
-def report_job_result(request, job_id: str, payload: JobResultPayload):
-    job = get_object_or_404(SendingJob, id=job_id)
-
-    status_val = payload.status.lower()
-    update_fields = ["status", "error_message", "completed_at"]
-
-    if status_val in ("delivered", "submitted"):
-        job.status = "delivered"
-        job.error_message = ""
-    else:
-        job.status = "failed"
-        job.error_message = payload.error_message or "Radio dispatch failure"
-
-    job.completed_at = timezone.now()
-    job.save(update_fields=update_fields)
-
-    if job.campaign:
-        campaign = job.campaign
-        delivered = campaign.jobs.filter(status__in=["delivered", "submitted"]).count()
-        failed = campaign.jobs.filter(status="failed").count()
-        pending = campaign.jobs.filter(status__in=["pending", "claimed"]).count()
-
-        campaign.sent_count = delivered
-        campaign.failed_count = failed
-
-        if pending == 0 and campaign.status == "running":
-            campaign.status = "completed"
-
-        campaign.save(update_fields=["sent_count", "failed_count", "status"])
-
-    return {"status": "ok", "message": f"Job {job_id} updated to {job.status}"}
-
-
-# ---------------------------------------------------------------------------
-# 5. Inbound SMS Sync + Smart Auto-Reply Engine
-# ---------------------------------------------------------------------------
-@api.post("/device/inbox/sync", response=GenericStatusResponse, auth=DeviceBearer())
-def sync_inbound_sms(request, payload: InboundSmsPayload):
-    device = request.auth
-    raw_body = payload.message.strip()
-    body_upper = raw_body.upper()
-    norm_phone = normalize_sri_lankan_phone(payload.sender) or payload.sender
-    student = Student.objects.filter(phone_e164=norm_phone).first()
-
-    is_stop = body_upper in ("STOP", "UNSUBSCRIBE", "OPT OUT", "OPTOUT", "BLOCK")
-    if is_stop and student:
-        student.is_opted_out = True
-        student.opted_out_at = timezone.now()
-        student.save(update_fields=["is_opted_out", "opted_out_at"])
-
-    inbound_record = InboundMessage.objects.create(
-        device=device,
-        student=student,
-        sender_phone=norm_phone,
-        message_body=raw_body,
-        is_opt_out=is_stop,
-    )
-
-    if is_stop:
-        return {"status": "ok", "message": "Opt-out recorded"}
-
-    active_rules = AutoReplyRule.objects.filter(is_active=True)
-    matched_rule = None
-
-    for rule in active_rules:
-        kw = rule.keyword.strip().upper()
-        if not kw:
-            continue
-        if rule.match_type == "exact" and body_upper == kw:
-            matched_rule = rule
-            break
-        elif rule.match_type == "starts_with" and body_upper.startswith(kw):
-            matched_rule = rule
-            break
-        elif rule.match_type == "contains" and kw in body_upper:
-            matched_rule = rule
-            break
-
-    if matched_rule:
-        now = timezone.now()
-        cooldown_cutoff = now - timedelta(minutes=matched_rule.cooldown_minutes)
-
-        recent_reply = SendingJob.objects.filter(
-            phone_number=norm_phone,
-            created_at__gte=cooldown_cutoff,
-            inbound_trigger__isnull=False,
-        ).exists()
-
-        if not recent_reply:
-            student_context = {
-                "name": student.full_name.split()[0] if student and student.full_name else "Student/Parent",
-                "full_name": student.full_name if student else "Parent",
-                "phone": norm_phone,
-                "class_name": student.class_name if student else "General",
-            }
-            reply_text = render_personalized_message(matched_rule.response_template, student_context)
-
-            carrier_info = detect_sri_lankan_carrier(norm_phone)
-            assigned_sim = carrier_info.get("recommended_sim", 1)
-
-            reply_job = SendingJob.objects.create(
-                campaign=None,
-                student=student,
-                phone_number=norm_phone,
-                rendered_message=reply_text,
-                assigned_sim_slot=assigned_sim,
-                status="pending",
-                priority=1,  # Top priority
-            )
-
-            inbound_record.auto_replied = True
-            inbound_record.reply_job = reply_job
-            inbound_record.save(update_fields=["auto_replied", "reply_job"])
-
-            matched_rule.trigger_count += 1
-            matched_rule.save(update_fields=["trigger_count"])
-
-    return {"status": "ok", "message": "Inbound SMS processed"}
-```
-
----
-
-### Step 3: Run Database Migrations
-
-Run in PowerShell:
-
-```powershell
-cd C:\student-messenger\backend
-venv\Scripts\python.exe manage.py makemigrations
-venv\Scripts\python.exe manage.py migrate
-```
-
----
-
-### Step 4: Update `backend/core/views.py`
-
-In `views.py`, we implement:
-* `attendance_view` & `record_attendance`: Kiosk attendance check-in that fires an immediate Priority 1 SMS.
-* `analytics_view`: Aggregates carrier split (Dialog vs Mobitel vs Airtel vs Hutch), hourly delivery volume, device telemetry health, and keyword triggers.
-* `schedules_view`: Manage automated recurring broadcasts (daily/weekly/monthly).
-* `templates_view`: Manage reusable SMS templates.
-
-Replace your **`backend/core/views.py`** with this updated code:
+Replace `backend/core/views.py` with:
 
 ```python
 import csv
@@ -807,7 +354,7 @@ from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.db.models import Q, Count, Max
+from django.db.models import Q, Count, Max, Sum
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
@@ -823,6 +370,9 @@ from .models import (
     AutoReplyRule,
     AttendanceRecord,
     RecurringSchedule,
+    Exam,
+    ExamRecord,
+    FeePayment,
 )
 
 from .utils import (
@@ -900,7 +450,6 @@ def analytics_view(request):
         c = detect_sri_lankan_carrier(s.phone_e164).get('name', 'Other')
         carrier_counts[c] = carrier_counts.get(c, 0) + 1
 
-    # Hourly Throughput past 24 hours
     now = timezone.now()
     since_24h = now - timedelta(hours=24)
     recent_jobs = SendingJob.objects.filter(created_at__gte=since_24h)
@@ -1617,13 +1166,331 @@ def devices_view(request):
         "pairing_secret": "SM-2025",
     }
     return render(request, "core/devices.html", context)
+
+
+# ---------------------------------------------------------------------------
+# Feature 1: Exam Marks & Report Card Broadcaster View
+# ---------------------------------------------------------------------------
+@login_required
+def exams_view(request):
+    if request.method == 'POST':
+        action = request.POST.get('action')
+
+        if action == 'upload_exam_marks':
+            exam_title = request.POST.get('exam_title', '').strip() or f"Exam - {timezone.now().strftime('%b %d')}"
+            class_name = request.POST.get('class_name', '').strip()
+            message_template = request.POST.get('message_template', '').strip()
+            sim_slot = int(request.POST.get('sim_slot', 0))
+            sheet_file = request.FILES.get('sheet_file')
+
+            if not sheet_file or not message_template:
+                messages.error(request, "Please provide an Excel/CSV file and message template.")
+                return redirect('exams')
+
+            rows = parse_tabular_file(sheet_file)
+            if not rows:
+                messages.error(request, "Uploaded file has no data rows.")
+                return redirect('exams')
+
+            with transaction.atomic():
+                exam = Exam.objects.create(
+                    title=exam_title,
+                    class_name=class_name,
+                    exam_date=timezone.now().date(),
+                )
+
+                campaign = Campaign.objects.create(
+                    title=f"[Report Card] {exam.title}",
+                    message_template=message_template,
+                    status='running',
+                    sim_slot=sim_slot,
+                )
+
+                jobs_to_create = []
+                records_to_create = []
+
+                for row in rows:
+                    raw_phone = row.get('phone') or row.get('mobile') or row.get('phone_number') or ''
+                    idx_num = row.get('index_number') or row.get('index') or row.get('id') or ''
+                    st_name = row.get('student_name') or row.get('full_name') or row.get('name') or 'Student'
+
+                    student_obj = None
+                    phone_norm = normalize_sri_lankan_phone(raw_phone)
+
+                    if idx_num:
+                        student_obj = Student.objects.filter(index_number__iexact=idx_num).first()
+                    if not student_obj and phone_norm:
+                        student_obj = Student.objects.filter(phone_e164=phone_norm).first()
+
+                    if student_obj and not phone_norm:
+                        phone_norm = student_obj.phone_e164
+
+                    if not phone_norm:
+                        continue
+
+                    # Dynamic payload for all subject scores
+                    marks_payload = {k: v for k, v in row.items()}
+                    total_score = row.get('total') or row.get('Total') or ''
+                    rank_val = row.get('rank') or row.get('Rank') or ''
+                    grade_val = row.get('grade') or row.get('Grade') or ''
+
+                    rendered = render_personalized_message(
+                        message_template,
+                        student_or_name=student_obj or st_name,
+                        class_name=class_name,
+                        custom_payload=marks_payload
+                    )
+
+                    job = SendingJob(
+                        campaign=campaign,
+                        student=student_obj,
+                        phone_number=phone_norm,
+                        rendered_message=rendered,
+                        custom_payload=marks_payload,
+                        status='pending',
+                        priority=10,
+                    )
+                    jobs_to_create.append(job)
+
+                    record = ExamRecord(
+                        exam=exam,
+                        student=student_obj,
+                        index_number=idx_num or (student_obj.index_number if student_obj else ''),
+                        student_name=st_name or (student_obj.full_name if student_obj else 'Student'),
+                        phone_number=phone_norm,
+                        marks_json=marks_payload,
+                        total=total_score,
+                        rank=rank_val,
+                        grade=grade_val,
+                    )
+                    records_to_create.append(record)
+
+                if jobs_to_create:
+                    created_jobs = SendingJob.objects.bulk_create(jobs_to_create)
+                    for idx, r in enumerate(records_to_create):
+                        r.sms_job = created_jobs[idx]
+                    ExamRecord.objects.bulk_create(records_to_create)
+
+                    campaign.total_recipients = len(created_jobs)
+                    campaign.save(update_fields=['total_recipients'])
+
+                    messages.success(request, f"Exam '{exam.title}' published! {len(created_jobs)} personalized report cards queued for SMS delivery.")
+                else:
+                    exam.delete()
+                    campaign.delete()
+                    messages.error(request, "No valid phone numbers found in the uploaded file.")
+
+            return redirect('exams')
+
+        elif action == 'delete_exam':
+            Exam.objects.filter(id=request.POST.get('exam_id')).delete()
+            messages.success(request, "Exam report card history removed.")
+            return redirect('exams')
+
+    exams = Exam.objects.prefetch_related('records').all()
+    classes = Student.objects.exclude(class_name='').values_list('class_name', flat=True).distinct()
+    devices = Device.objects.all()
+
+    return render(request, 'core/exams.html', {
+        'exams': exams,
+        'classes': classes,
+        'devices': devices,
+        'local_ip': get_local_lan_ip(),
+    })
+
+
+@login_required
+def export_exam_sample_csv(request):
+    response = HttpResponse(content_type='text/csv')
+    response['Content-Disposition'] = 'attachment; filename="exam_marks_template.csv"'
+    writer = csv.writer(response)
+    writer.writerow(['index_number', 'student_name', 'phone', 'Math', 'Science', 'English', 'Total', 'Rank', 'Grade'])
+    writer.writerow(['ST-101', 'Kasun Perera', '0771234567', '85', '92', '78', '255', '1', 'A'])
+    writer.writerow(['ST-102', 'Nisansala Silva', '0712345678', '74', '80', '88', '242', '2', 'A'])
+    writer.writerow(['ST-103', 'Chamara Fernando', '0789876543', '65', '58', '70', '193', '3', 'B'])
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Feature 2: Monthly Fee Management & Receipt Views
+# ---------------------------------------------------------------------------
+@login_required
+def fees_view(request):
+    current_month = timezone.now().strftime("%B %Y")
+    selected_month = request.GET.get('month', current_month).strip()
+    selected_class = request.GET.get('class_name', '').strip()
+
+    if request.method == 'POST':
+        action = request.POST.get('action')
+
+        if action == 'record_payment':
+            scan_input = request.POST.get('scan_input', '').strip()
+            amount_str = request.POST.get('amount', '0').strip()
+            month_paid = request.POST.get('month', current_month).strip()
+            payment_method = request.POST.get('payment_method', 'Cash').strip()
+            note = request.POST.get('note', '').strip()
+            send_sms = request.POST.get('send_sms') == '1'
+            custom_template = request.POST.get('custom_message', '').strip()
+
+            if not scan_input:
+                messages.error(request, "Please enter Student ID, Name, or Phone.")
+                return redirect('fees')
+
+            norm_phone = normalize_sri_lankan_phone(scan_input)
+            student = Student.objects.filter(
+                Q(index_number__iexact=scan_input) |
+                Q(phone_e164=norm_phone if norm_phone else 'none') |
+                Q(full_name__iexact=scan_input)
+            ).first()
+
+            if not student:
+                messages.error(request, f"Student '{scan_input}' not found.")
+                return redirect('fees')
+
+            try:
+                amount = float(amount_str)
+            except ValueError:
+                amount = 0.00
+
+            year = timezone.now().strftime("%Y")
+            count = FeePayment.objects.filter(created_at__year=timezone.now().year).count() + 1
+            receipt_no = f"REC-{year}-{count:04d}"
+
+            payment = FeePayment.objects.create(
+                student=student,
+                receipt_number=receipt_no,
+                amount=amount,
+                month=month_paid,
+                class_name=student.class_name,
+                payment_method=payment_method,
+                note=note,
+            )
+
+            if send_sms and student.phone_e164 and not student.is_opted_out:
+                template = custom_template or (
+                    "Payment Received: Rs. {amount} for {name} ({class_name}) - {month}. Receipt #{receipt_no}. Thank you!"
+                )
+                text = render_personalized_message(
+                    template,
+                    student_or_name=student,
+                    class_name=student.class_name,
+                    custom_payload={
+                        'amount': f"{amount:,.2f}",
+                        'month': month_paid,
+                        'receipt_no': receipt_no,
+                    }
+                )
+                carrier_info = detect_sri_lankan_carrier(student.phone_e164)
+                sms_job = SendingJob.objects.create(
+                    campaign=None,
+                    student=student,
+                    phone_number=student.phone_e164,
+                    rendered_message=text,
+                    assigned_sim_slot=carrier_info.get('recommended_sim', 1),
+                    status='pending',
+                    priority=1,  # Receipt top priority
+                )
+                payment.sms_job = sms_job
+                payment.save(update_fields=['sms_job'])
+
+            messages.success(request, f"Fee payment recorded! Receipt #{receipt_no} for {student.full_name} (Rs. {amount:,.2f}).")
+            return redirect('fees')
+
+        elif action == 'broadcast_fee_reminders':
+            target_month = request.POST.get('target_month', current_month).strip()
+            target_class = request.POST.get('target_class', '').strip()
+            reminder_template = request.POST.get('reminder_template', '').strip()
+            sim_slot = int(request.POST.get('sim_slot', 0))
+
+            if not reminder_template:
+                messages.error(request, "Reminder message cannot be empty.")
+                return redirect('fees')
+
+            paid_student_ids = FeePayment.objects.filter(month=target_month).values_list('student_id', flat=True)
+            unpaid_students = Student.objects.filter(is_active=True, is_opted_out=False).exclude(id__in=paid_student_ids)
+
+            if target_class:
+                unpaid_students = unpaid_students.filter(class_name__iexact=target_class)
+
+            if not unpaid_students.exists():
+                messages.info(request, f"All students have already paid for {target_month}!")
+                return redirect('fees')
+
+            with transaction.atomic():
+                campaign = Campaign.objects.create(
+                    title=f"[Fee Due Reminder] {target_month} - {target_class or 'All Classes'}",
+                    message_template=reminder_template,
+                    status='running',
+                    sim_slot=sim_slot,
+                )
+
+                jobs = []
+                for s in unpaid_students:
+                    rendered = render_personalized_message(
+                        reminder_template,
+                        student_or_name=s,
+                        class_name=s.class_name,
+                        custom_payload={'month': target_month}
+                    )
+                    jobs.append(
+                        SendingJob(
+                            campaign=campaign,
+                            student=s,
+                            phone_number=s.phone_e164,
+                            rendered_message=rendered,
+                            status='pending',
+                            priority=10,
+                        )
+                    )
+
+                SendingJob.objects.bulk_create(jobs)
+                campaign.total_recipients = len(jobs)
+                campaign.save(update_fields=['total_recipients'])
+
+                messages.success(request, f"Dispatched fee due reminders to {len(jobs)} unpaid students for {target_month}!")
+            return redirect('fees')
+
+        elif action == 'delete_payment':
+            FeePayment.objects.filter(id=request.POST.get('payment_id')).delete()
+            messages.success(request, "Payment receipt removed.")
+            return redirect('fees')
+
+    payments = FeePayment.objects.select_related('student', 'sms_job').filter(month=selected_month)
+    if selected_class:
+        payments = payments.filter(class_name__iexact=selected_class)
+
+    total_collected = payments.aggregate(Sum('amount'))['amount__sum'] or 0.00
+    paid_count = payments.values('student_id').distinct().count()
+
+    all_students_qs = Student.objects.filter(is_active=True)
+    if selected_class:
+        all_students_qs = all_students_qs.filter(class_name__iexact=selected_class)
+
+    total_target_students = all_students_qs.count()
+    unpaid_count = max(0, total_target_students - paid_count)
+
+    classes = Student.objects.exclude(class_name='').values_list('class_name', flat=True).distinct()
+    devices = Device.objects.all()
+
+    return render(request, 'core/fees.html', {
+        'payments': payments,
+        'current_month': current_month,
+        'selected_month': selected_month,
+        'selected_class': selected_class,
+        'total_collected': total_collected,
+        'paid_count': paid_count,
+        'unpaid_count': unpaid_count,
+        'classes': classes,
+        'devices': devices,
+        'local_ip': get_local_lan_ip(),
+    })
 ```
 
 ---
 
-### Step 5: Update `backend/student_messenger/urls.py`
+### 3. Updated `backend/student_messenger/urls.py`
 
-Replace **`backend/student_messenger/urls.py`** with this complete routing file:
+Replace `backend/student_messenger/urls.py` with:
 
 ```python
 from django.contrib import admin
@@ -1645,6 +1512,13 @@ urlpatterns = [
     # Attendance Kiosk
     path('attendance/', views.attendance_view, name='attendance'),
     path('attendance/record/', views.record_attendance, name='record_attendance'),
+
+    # Feature 1: Exam Marks & Report Card Broadcaster
+    path('exams/', views.exams_view, name='exams'),
+    path('exams/sample-csv/', views.export_exam_sample_csv, name='export_exam_sample_csv'),
+
+    # Feature 2: Monthly Fee Management & Instant Receipts
+    path('fees/', views.fees_view, name='fees'),
 
     # Recurring Schedules
     path('schedules/', views.schedules_view, name='schedules'),
@@ -1681,176 +1555,357 @@ urlpatterns = [
 
 ---
 
-### Step 6: Create the 4 New UI Templates
+### 4. Create `backend/core/templates/core/exams.html`
 
-#### 1. `backend/core/templates/core/attendance.html`
-Create **`backend/core/templates/core/attendance.html`**:
+Create `backend/core/templates/core/exams.html` with:
+
 ```html
 {% extends "core/base.html" %}
 {% block content %}
-<div class="space-y-6" x-data="{
-  scanInput: '',
-  statusType: 'present',
-  sendSms: true,
-  customMsg: '',
-  lastScanned: null,
-  errorMessage: '',
-  isSubmitting: false,
-  submitScan() {
-    if (!this.scanInput.trim() || this.isSubmitting) return;
-    this.isSubmitting = true;
-    this.errorMessage = '';
-    
-    let formData = new FormData();
-    formData.append('scan_input', this.scanInput);
-    formData.append('status', this.statusType);
-    formData.append('send_sms', this.sendSms ? '1' : '0');
-    formData.append('custom_message', this.customMsg);
-    formData.append('csrfmiddlewaretoken', '{{ csrf_token }}');
+<div class="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+  <div>
+    <h2 class="text-2xl font-bold text-white flex items-center gap-2">
+      <i data-lucide="award" class="w-7 h-7 text-emerald-400"></i>
+      Exam Marks & Report Card SMS Broadcaster
+    </h2>
+    <p class="text-sm text-slate-400 mt-1">Upload marks sheets (Excel/CSV) and broadcast personalized result cards to parents in 1 click.</p>
+  </div>
+  <div class="flex items-center gap-2">
+    <a href="{% url 'export_exam_sample_csv' %}" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold rounded-lg flex items-center gap-2 transition">
+      <i data-lucide="download" class="w-4 h-4 text-emerald-400"></i>
+      Download Sample CSV Sheet
+    </a>
+  </div>
+</div>
 
-    fetch('{% url 'record_attendance' %}', {
-      method: 'POST',
-      body: formData,
-    })
-    .then(res => res.json())
-    .then(data => {
-      this.isSubmitting = false;
-      if (data.status === 'success') {
-        this.lastScanned = data;
-        this.scanInput = '';
-        this.$refs.scanField.focus();
-        // Play notification beep
-        let ctx = new (window.AudioContext || window.webkitAudioContext)();
-        let osc = ctx.createOscillator();
-        osc.connect(ctx.destination);
-        osc.frequency.setValueAtTime(800, ctx.currentTime);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.1);
-        setTimeout(() => window.location.reload(), 1500);
-      } else {
-        this.errorMessage = data.message || 'Error recording attendance';
-      }
-    })
-    .catch(err => {
-      this.isSubmitting = false;
-      this.errorMessage = 'Network error occurred';
-    });
-  }
-}">
-  <!-- Header -->
-  <div class="flex items-center justify-between">
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+  <!-- Upload & Broadcaster Card -->
+  <div class="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+    <h3 class="text-sm font-bold text-white flex items-center gap-2">
+      <i data-lucide="file-spreadsheet" class="w-4 h-4 text-emerald-400"></i>
+      1. Upload & Broadcast Marks
+    </h3>
+
+    <form method="post" enctype="multipart/form-data" class="space-y-3">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="upload_exam_marks" />
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Exam Title *</label>
+        <input type="text" name="exam_title" placeholder="e.g. 2026 Term 1 Physics Exam" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" required />
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Class / Batch</label>
+        <input type="text" name="class_name" placeholder="e.g. Grade 11-A" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Upload Marks Sheet (.csv or .xlsx) *</label>
+        <input type="file" name="sheet_file" accept=".csv,.xlsx" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:bg-emerald-500/10 file:text-emerald-400 cursor-pointer" required />
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Report Card SMS Template *</label>
+        <textarea name="message_template" rows="4" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:border-emerald-500" required>Dear Parent, {name}'s Term 1 Exam Results: Math: {Math}, Science: {Science}, English: {English}, Total: {Total}, Rank: {Rank}, Grade: {Grade}. Principal.</textarea>
+        <p class="text-[11px] text-slate-500 mt-1">Variables auto-replace any column in your sheet: <code class="text-emerald-400">{name}</code>, <code class="text-emerald-400">{Math}</code>, <code class="text-emerald-400">{Rank}</code>, etc.</p>
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Sender SIM Slot</label>
+        <select name="sim_slot" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500">
+          <option value="0">Smart Auto-Route (Dialog -> SIM1, Mobitel -> SIM2)</option>
+          <option value="1">Force SIM 1</option>
+          <option value="2">Force SIM 2</option>
+        </select>
+      </div>
+
+      <button type="submit" class="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs flex items-center justify-center gap-2 transition">
+        <i data-lucide="send" class="w-4 h-4"></i>
+        Publish & Send Report Cards
+      </button>
+    </form>
+  </div>
+
+  <!-- Exam History & Student Results -->
+  <div class="lg:col-span-2 space-y-4">
+    <h3 class="text-sm font-bold text-white flex items-center gap-2">
+      <i data-lucide="history" class="w-4 h-4 text-emerald-400"></i>
+      Exam History & Dispatched Results
+    </h3>
+
+    {% for exam in exams %}
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
+          <div>
+            <h4 class="text-base font-bold text-white flex items-center gap-2">
+              {{ exam.title }}
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">{{ exam.class_name|default:"General" }}</span>
+            </h4>
+            <p class="text-xs text-slate-400 mt-0.5">{{ exam.exam_date|date:"M d, Y" }} &bull; {{ exam.records.count }} Student Cards</p>
+          </div>
+          <form method="post" onsubmit="return confirm('Delete this exam and all its marks records?');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="delete_exam" />
+            <input type="hidden" name="exam_id" value="{{ exam.id }}" />
+            <button type="submit" class="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded transition" title="Delete Exam">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+          </form>
+        </div>
+
+        <div class="overflow-x-auto max-h-60 scrollbar-thin">
+          <table class="w-full text-left text-xs">
+            <thead class="text-slate-400 uppercase bg-slate-950/60 sticky top-0">
+              <tr>
+                <th class="px-3 py-2">Rank</th>
+                <th class="px-3 py-2">Student</th>
+                <th class="px-3 py-2">Phone</th>
+                <th class="px-3 py-2">Total / Grade</th>
+                <th class="px-3 py-2 text-right">SMS Status</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/50">
+              {% for r in exam.records.all %}
+                <tr class="hover:bg-slate-800/20 text-slate-300">
+                  <td class="px-3 py-2 font-bold text-emerald-400">{{ r.rank|default:"-" }}</td>
+                  <td class="px-3 py-2 text-white font-medium">{{ r.student_name }}</td>
+                  <td class="px-3 py-2 font-mono text-slate-400">{{ r.phone_number }}</td>
+                  <td class="px-3 py-2">{{ r.total|default:"-" }} {% if r.grade %}({{ r.grade }}){% endif %}</td>
+                  <td class="px-3 py-2 text-right">
+                    {% if r.sms_job %}
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold {% if r.sms_job.status == 'delivered' %}bg-emerald-500/10 text-emerald-400 border border-emerald-500/20{% elif r.sms_job.status == 'failed' %}bg-red-500/10 text-red-400 border border-red-500/20{% else %}bg-amber-500/10 text-amber-400 border border-amber-500/20{% endif %}">
+                        {{ r.sms_job.status|title }}
+                      </span>
+                    {% else %}
+                      <span class="text-slate-500 text-[11px]">No SMS</span>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% empty %}
+                <tr>
+                  <td colspan="5" class="px-3 py-4 text-center text-slate-500">No student records attached to this exam.</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    {% empty %}
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-10 text-center">
+        <i data-lucide="award" class="w-12 h-12 text-slate-600 mx-auto mb-3"></i>
+        <h3 class="text-lg font-bold text-white">No Exam Reports Yet</h3>
+        <p class="text-slate-400 text-sm mt-1 max-w-md mx-auto">Upload an Excel/CSV marks sheet using the form to publish your first exam report card broadcast.</p>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}
+```
+
+---
+
+### 5. Create `backend/core/templates/core/fees.html`
+
+Create `backend/core/templates/core/fees.html` with:
+
+```html
+{% extends "core/base.html" %}
+{% block content %}
+<div class="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+  <div>
+    <h2 class="text-2xl font-bold text-white flex items-center gap-2">
+      <i data-lucide="credit-card" class="w-7 h-7 text-emerald-400"></i>
+      Monthly Fee Management & Instant SMS Receipts
+    </h2>
+    <p class="text-sm text-slate-400 mt-1">Record student fee collections, send instant parent SMS receipts, and broadcast 1-click due reminders.</p>
+  </div>
+</div>
+
+<!-- Stats Row -->
+<div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
     <div>
-      <h2 class="text-2xl font-bold tracking-tight">Student Attendance Kiosk</h2>
-      <p class="text-sm text-slate-400">Scan barcode, index number, or enter phone to trigger instant parent SMS.</p>
+      <p class="text-xs text-slate-400 font-medium uppercase">Total Collected ({{ selected_month }})</p>
+      <h3 class="text-2xl font-bold text-emerald-400 mt-1">Rs. {{ total_collected|floatformat:2 }}</h3>
     </div>
-    <div class="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3.5 py-1.5 rounded-xl text-xs font-mono text-emerald-400">
-      <i data-lucide="calendar" class="w-4 h-4"></i> {{ today|date:"F j, Y" }}
+    <div class="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-emerald-400">
+      <i data-lucide="banknote" class="w-6 h-6"></i>
     </div>
   </div>
 
-  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-    <!-- Scanner Kiosk Box -->
-    <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
-      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="font-bold text-base text-white flex items-center gap-2">
-          <i data-lucide="scan-line" class="w-5 h-5 text-emerald-400"></i> Tap-In Scanner
-        </h3>
-        <span class="text-xs text-emerald-400 font-mono">Instant Priority 1 Dispatch</span>
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+    <div>
+      <p class="text-xs text-slate-400 font-medium uppercase">Paid Students</p>
+      <h3 class="text-2xl font-bold text-white mt-1">{{ paid_count }}</h3>
+    </div>
+    <div class="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg text-blue-400">
+      <i data-lucide="check-circle-2" class="w-6 h-6"></i>
+    </div>
+  </div>
+
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+    <div>
+      <p class="text-xs text-slate-400 font-medium uppercase">Pending Due Count</p>
+      <h3 class="text-2xl font-bold text-amber-400 mt-1">{{ unpaid_count }}</h3>
+    </div>
+    <div class="p-3 bg-amber-500/10 border border-amber-500/20 rounded-lg text-amber-400">
+      <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+    </div>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+  <!-- Record Payment Form -->
+  <div class="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+    <h3 class="text-sm font-bold text-white flex items-center gap-2">
+      <i data-lucide="receipt" class="w-4 h-4 text-emerald-400"></i>
+      Record Fee Payment
+    </h3>
+
+    <form method="post" class="space-y-3">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="record_payment" />
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Student (ID / Phone / Name) *</label>
+        <input type="text" name="scan_input" placeholder="Scan barcode, ID or phone..." class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" required autofocus />
       </div>
 
-      <!-- Mode Selector -->
-      <div class="grid grid-cols-2 gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800">
-        <button type="button" @click="statusType = 'present'" :class="statusType === 'present' ? 'bg-emerald-500 text-slate-950 font-bold shadow' : 'text-slate-400 hover:text-white'" class="py-2 text-xs rounded-lg transition-all flex items-center justify-center gap-1.5">
-          <i data-lucide="log-in" class="w-4 h-4"></i> Arrived / In
-        </button>
-        <button type="button" @click="statusType = 'departed'" :class="statusType === 'departed' ? 'bg-amber-500 text-slate-950 font-bold shadow' : 'text-slate-400 hover:text-white'" class="py-2 text-xs rounded-lg transition-all flex items-center justify-center gap-1.5">
-          <i data-lucide="log-out" class="w-4 h-4"></i> Departed / Out
-        </button>
-      </div>
-
-      <!-- Scan Barcode Input -->
-      <form @submit.prevent="submitScan" class="space-y-4">
+      <div class="grid grid-cols-2 gap-3">
         <div>
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Scan Barcode / Index Number / Phone</label>
-          <div class="relative">
-            <input type="text" x-ref="scanField" x-model="scanInput" autofocus placeholder="Scan barcode or type index..." class="w-full bg-slate-950 border-2 border-emerald-500/50 focus:border-emerald-400 focus:outline-none rounded-xl px-4 py-3.5 text-base font-mono text-emerald-300 placeholder-slate-600 shadow-inner" />
-            <div class="absolute right-3 top-3.5 text-xs text-slate-500 font-mono">Press [Enter]</div>
-          </div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Amount (Rs.) *</label>
+          <input type="number" name="amount" placeholder="3500" step="50" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" required />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Month *</label>
+          <input type="text" name="month" value="{{ selected_month }}" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" required />
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Payment Method</label>
+        <select name="payment_method" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500">
+          <option value="Cash">Cash</option>
+          <option value="Bank Transfer">Bank Transfer</option>
+          <option value="Online">Online / Card</option>
+        </select>
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Note (Optional)</label>
+        <input type="text" name="note" placeholder="e.g. Physics Theory + Paper Class" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" />
+      </div>
+
+      <div class="flex items-center gap-2 pt-1">
+        <input type="checkbox" name="send_sms" id="send_receipt_sms" value="1" checked class="rounded bg-slate-950 border-slate-800 text-emerald-500 focus:ring-0" />
+        <label for="send_receipt_sms" class="text-xs text-slate-200 cursor-pointer">Dispatch Instant SMS Receipt to Parent</label>
+      </div>
+
+      <button type="submit" class="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs flex items-center justify-center gap-2 transition">
+        <i data-lucide="check" class="w-4 h-4"></i>
+        Save & Issue Receipt
+      </button>
+    </form>
+  </div>
+
+  <!-- Due Reminder Broadcaster & Filter -->
+  <div class="lg:col-span-2 space-y-4">
+    <!-- Filter & 1-Click Reminder Row -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i data-lucide="bell" class="w-4 h-4 text-amber-400"></i>
+          1-Click Due Fee Reminders
+        </h3>
+
+        <!-- Month / Class Filter -->
+        <form method="get" class="flex items-center gap-2">
+          <input type="text" name="month" value="{{ selected_month }}" placeholder="Month" class="w-32 bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-xs text-white" />
+          <select name="class_name" class="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-xs text-white">
+            <option value="">All Classes</option>
+            {% for c in classes %}
+              <option value="{{ c }}" {% if selected_class == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded transition">Filter</button>
+        </form>
+      </div>
+
+      <form method="post" class="space-y-3">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="broadcast_fee_reminders" />
+        <input type="hidden" name="target_month" value="{{ selected_month }}" />
+        <input type="hidden" name="target_class" value="{{ selected_class }}" />
+
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Reminder Message to All {{ unpaid_count }} Unpaid Students</label>
+          <textarea name="reminder_template" rows="2" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:border-emerald-500" required>Dear Parent, this is a gentle reminder that monthly class fees for {name} ({class_name}) for {month} are now due. Thank you!</textarea>
         </div>
 
-        <div class="flex items-center justify-between text-xs text-slate-300">
-          <label class="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" x-model="sendSms" class="rounded bg-slate-950 border-slate-700 text-emerald-500 focus:ring-0" />
-            <span>Send Instant SMS to Parent</span>
-          </label>
-        </div>
-
-        <button type="submit" :disabled="isSubmitting" class="w-full py-3 bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-black rounded-xl text-sm transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2">
-          <i data-lucide="check-circle" class="w-4 h-4"></i> Record Attendance
+        <button type="submit" onclick="return confirm('Send due fee reminder SMS to all {{ unpaid_count }} unpaid students for {{ selected_month }}?');" class="py-2 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-2 transition" {% if unpaid_count == 0 %}disabled{% endif %}>
+          <i data-lucide="send" class="w-4 h-4"></i>
+          Send Reminder SMS to {{ unpaid_count }} Unpaid Parents
         </button>
       </form>
-
-      <!-- Feedback Banner -->
-      <template x-if="lastScanned">
-        <div class="bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 space-y-1 animate-pulse">
-          <div class="flex items-center justify-between text-emerald-400 font-bold text-sm">
-            <span x-text="lastScanned.student_name"></span>
-            <span class="text-xs font-mono" x-text="lastScanned.time"></span>
-          </div>
-          <p class="text-xs text-slate-300">ID: <span class="font-mono" x-text="lastScanned.index_number"></span> | Phone: <span class="font-mono" x-text="lastScanned.phone"></span></p>
-          <p class="text-[11px] text-emerald-300 font-semibold" x-show="lastScanned.sms_dispatched">⚡ SMS Dispatched to Parent</p>
-        </div>
-      </template>
-
-      <template x-if="errorMessage">
-        <div class="bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs rounded-xl p-3" x-text="errorMessage"></div>
-      </template>
     </div>
 
-    <!-- Scanned History Today Table -->
-    <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
-      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="font-bold text-base text-white flex items-center gap-2">
-          <i data-lucide="list-checks" class="w-5 h-5 text-emerald-400"></i> Today's Attendance Log
-        </h3>
-        <span class="text-xs text-slate-400 font-mono">{{ records.count }} Students</span>
-      </div>
+    <!-- Receipts Ledger Table -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <h3 class="text-sm font-bold text-white flex items-center gap-2">
+        <i data-lucide="list" class="w-4 h-4 text-emerald-400"></i>
+        Fee Receipts Ledger ({{ selected_month }})
+      </h3>
 
-      <div class="overflow-x-auto max-h-[500px] overflow-y-auto">
+      <div class="overflow-x-auto max-h-80 scrollbar-thin">
         <table class="w-full text-left text-xs">
-          <thead class="text-[11px] text-slate-400 uppercase bg-slate-950/60 sticky top-0">
+          <thead class="text-slate-400 uppercase bg-slate-950/60 sticky top-0">
             <tr>
-              <th class="py-2.5 px-3 rounded-l-lg">Student</th>
-              <th class="py-2.5 px-3">Time</th>
-              <th class="py-2.5 px-3">Status</th>
-              <th class="py-2.5 px-3 rounded-r-lg">SMS Status</th>
+              <th class="px-3 py-2">Receipt #</th>
+              <th class="px-3 py-2">Student</th>
+              <th class="px-3 py-2">Amount</th>
+              <th class="px-3 py-2">Date / Method</th>
+              <th class="px-3 py-2">SMS Receipt</th>
+              <th class="px-3 py-2 text-right">Action</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-slate-800/60">
-            {% for r in records %}
-            <tr class="hover:bg-slate-800/40 transition">
-              <td class="py-2.5 px-3">
-                <span class="font-semibold text-white">{{ r.student.full_name }}</span>
-                <p class="text-[10px] text-slate-500 font-mono">{{ r.student.index_number|default:r.student.phone_e164 }}</p>
-              </td>
-              <td class="py-2.5 px-3 font-mono text-slate-300">{{ r.scanned_at|date:"h:i:s A" }}</td>
-              <td class="py-2.5 px-3">
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold {% if r.status == 'present' %}bg-emerald-500/20 text-emerald-400 border border-emerald-500/30{% else %}bg-amber-500/20 text-amber-400 border border-amber-500/30{% endif %}">
-                  {{ r.get_status_display }}
-                </span>
-              </td>
-              <td class="py-2.5 px-3 font-mono">
-                {% if r.sms_job %}
-                  <span class="text-emerald-400 font-semibold">{{ r.sms_job.status|upper }}</span>
-                {% else %}
-                  <span class="text-slate-600">NO SMS</span>
-                {% endif %}
-              </td>
-            </tr>
+          <tbody class="divide-y divide-slate-800/50">
+            {% for p in payments %}
+              <tr class="hover:bg-slate-800/20 text-slate-300">
+                <td class="px-3 py-2.5 font-mono font-bold text-emerald-400">{{ p.receipt_number }}</td>
+                <td class="px-3 py-2.5">
+                  <div class="text-white font-medium">{{ p.student.full_name }}</div>
+                  <div class="text-[11px] text-slate-400">{{ p.class_name|default:"General" }} &bull; {{ p.student.phone_e164 }}</div>
+                </td>
+                <td class="px-3 py-2.5 font-bold text-white">Rs. {{ p.amount|floatformat:2 }}</td>
+                <td class="px-3 py-2.5">
+                  <div>{{ p.payment_date|date:"M d, H:i" }}</div>
+                  <div class="text-[11px] text-slate-400">{{ p.payment_method }}</div>
+                </td>
+                <td class="px-3 py-2.5">
+                  {% if p.sms_job %}
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold {% if p.sms_job.status == 'delivered' %}bg-emerald-500/10 text-emerald-400 border border-emerald-500/20{% elif p.sms_job.status == 'failed' %}bg-red-500/10 text-red-400 border border-red-500/20{% else %}bg-amber-500/10 text-amber-400 border border-amber-500/20{% endif %}">
+                      {{ p.sms_job.status|title }}
+                    </span>
+                  {% else %}
+                    <span class="text-slate-500 text-[11px]">No SMS</span>
+                  {% endif %}
+                </td>
+                <td class="px-3 py-2.5 text-right">
+                  <form method="post" onsubmit="return confirm('Delete receipt {{ p.receipt_number }}?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="delete_payment" />
+                    <input type="hidden" name="payment_id" value="{{ p.id }}" />
+                    <button type="submit" class="p-1 text-slate-500 hover:text-red-400 transition" title="Delete Receipt">
+                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    </button>
+                  </form>
+                </td>
+              </tr>
             {% empty %}
-            <tr>
-              <td colspan="4" class="py-8 text-center text-slate-500">No attendance records scanned today yet.</td>
-            </tr>
+              <tr>
+                <td colspan="6" class="px-3 py-6 text-center text-slate-500">No payment receipts recorded for {{ selected_month }}.</td>
+              </tr>
             {% endfor %}
           </tbody>
         </table>
@@ -1861,430 +1916,25 @@ Create **`backend/core/templates/core/attendance.html`**:
 {% endblock %}
 ```
 
-#### 2. `backend/core/templates/core/analytics.html`
-Create **`backend/core/templates/core/analytics.html`**:
-```html
-{% extends "core/base.html" %}
-{% block content %}
-<div class="space-y-6">
-  <!-- Header -->
-  <div class="flex items-center justify-between">
-    <div>
-      <h2 class="text-2xl font-bold tracking-tight">Visual Analytics & Carrier Heatmap</h2>
-      <p class="text-sm text-slate-400">Carrier distribution, 24-hour volume throughput, and hardware health metrics.</p>
-    </div>
-  </div>
+---
 
-  <!-- Stat Badges -->
-  <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-      <span class="text-xs text-slate-400 font-medium uppercase tracking-wider">24h Delivered</span>
-      <p class="text-2xl font-black text-emerald-400 mt-1 font-mono">{{ delivered_count }}</p>
-    </div>
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-      <span class="text-xs text-slate-400 font-medium uppercase tracking-wider">24h Failed</span>
-      <p class="text-2xl font-black text-rose-400 mt-1 font-mono">{{ failed_count }}</p>
-    </div>
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-      <span class="text-xs text-slate-400 font-medium uppercase tracking-wider">Active Devices</span>
-      <p class="text-2xl font-black text-teal-400 mt-1 font-mono">{{ devices.count }}</p>
-    </div>
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-      <span class="text-xs text-slate-400 font-medium uppercase tracking-wider">Gateway Infrastructure Cost</span>
-      <p class="text-2xl font-black text-amber-400 mt-1 font-mono">Rs. 0</p>
-    </div>
-  </div>
+### 6. Run Migrations
 
-  <!-- Charts Grid -->
-  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-    <!-- Sri Lankan Carrier Split Donut -->
-    <div class="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
-      <h3 class="font-bold text-base text-white flex items-center gap-2">
-        <i data-lucide="pie-chart" class="w-5 h-5 text-emerald-400"></i> Sri Lankan Carrier Distribution
-      </h3>
-      <div class="h-64 flex items-center justify-center">
-        <canvas id="carrierChart"></canvas>
-      </div>
-    </div>
+Open your terminal in `C:\student-messenger\backend\` and run standard Django migrations:
 
-    <!-- Keyword Trigger Leaderboard -->
-    <div class="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
-      <h3 class="font-bold text-base text-white flex items-center gap-2">
-        <i data-lucide="bot" class="w-5 h-5 text-emerald-400"></i> Top Auto-Reply Trigger Keywords
-      </h3>
-      <div class="space-y-3 pt-2">
-        {% for kw in top_keywords %}
-        <div class="flex items-center justify-between bg-slate-950 p-3 rounded-xl border border-slate-800">
-          <div class="flex items-center gap-2">
-            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-            <span class="font-mono font-bold text-sm text-white uppercase">{{ kw.keyword }}</span>
-          </div>
-          <span class="text-xs font-mono font-bold text-emerald-400">{{ kw.trigger_count }} Hits</span>
-        </div>
-        {% empty %}
-        <p class="text-xs text-slate-500 py-8 text-center">No keyword triggers logged yet.</p>
-        {% endfor %}
-      </div>
-    </div>
-  </div>
-</div>
-
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script>
-  document.addEventListener('DOMContentLoaded', function() {
-    const ctx = document.getElementById('carrierChart').getContext('2d');
-    new Chart(ctx, {
-      type: 'doughnut',
-      data: {
-        labels: ['Dialog (077/076/074)', 'Mobitel (071/070)', 'Airtel (075)', 'Hutch (078/072)', 'Other'],
-        datasets: [{
-          data: [
-            {{ carrier_counts.Dialog }},
-            {{ carrier_counts.Mobitel }},
-            {{ carrier_counts.Airtel }},
-            {{ carrier_counts.Hutch }},
-            {{ carrier_counts.Other }}
-          ],
-          backgroundColor: ['#ef4444', '#3b82f6', '#dc2626', '#ea580c', '#64748b'],
-          borderWidth: 0
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { position: 'bottom', labels: { color: '#94a3b8', boxWidth: 12 } }
-        }
-      }
-    });
-  });
-</script>
-{% endblock %}
-```
-
-#### 3. `backend/core/templates/core/schedules.html`
-Create **`backend/core/templates/core/schedules.html`**:
-```html
-{% extends "core/base.html" %}
-{% block content %}
-<div class="space-y-6" x-data="{ showModal: false, freq: 'monthly' }">
-  <!-- Header -->
-  <div class="flex items-center justify-between">
-    <div>
-      <h2 class="text-2xl font-bold tracking-tight">Recurring Scheduled Broadcasts</h2>
-      <p class="text-sm text-slate-400">Automated monthly fee reminders and weekly class timetables with zero cron fees.</p>
-    </div>
-    <button @click="showModal = true" class="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-sm transition flex items-center gap-2 shadow-lg shadow-emerald-500/20">
-      <i data-lucide="plus" class="w-4 h-4"></i> New Recurring Rule
-    </button>
-  </div>
-
-  <!-- Schedules Grid -->
-  <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-    {% for s in schedules %}
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 hover:border-slate-700 transition">
-      <div class="flex items-start justify-between">
-        <div>
-          <h3 class="font-bold text-white text-base">{{ s.title }}</h3>
-          <p class="text-xs text-emerald-400 font-mono mt-0.5">{{ s.get_frequency_display }} at {{ s.time_of_day|time:"h:i A" }}</p>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <form method="post" class="inline">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="toggle_schedule" />
-            <input type="hidden" name="schedule_id" value="{{ s.id }}" />
-            <button type="submit" class="p-1.5 rounded-lg border {% if s.is_active %}border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/20{% else %}border-slate-700 text-slate-500 hover:bg-slate-800{% endif %} transition text-xs">
-              <i data-lucide="power" class="w-3.5 h-3.5"></i>
-            </button>
-          </form>
-          <form method="post" class="inline" onsubmit="return confirm('Delete this recurring schedule?');">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="delete_schedule" />
-            <input type="hidden" name="schedule_id" value="{{ s.id }}" />
-            <button type="submit" class="p-1.5 rounded-lg border border-rose-500/40 text-rose-400 hover:bg-rose-500/20 transition text-xs">
-              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-            </button>
-          </form>
-        </div>
-      </div>
-
-      <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs text-slate-200 font-mono whitespace-pre-wrap">
-        {{ s.message_template }}
-      </div>
-
-      <div class="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-800/80">
-        <span>Target: <strong>{{ s.target_group.name|default:"All Students" }}</strong></span>
-        <span>Last Run: {{ s.last_run|date:"M j, h:i A"|default:"Never" }}</span>
-      </div>
-    </div>
-    {% empty %}
-    <div class="col-span-full py-16 text-center bg-slate-900 border border-dashed border-slate-800 rounded-2xl">
-      <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto mb-3 text-slate-500">
-        <i data-lucide="calendar" class="w-6 h-6"></i>
-      </div>
-      <h3 class="font-bold text-slate-300">No Recurring Schedules</h3>
-      <p class="text-xs text-slate-500 max-w-sm mx-auto mt-1 mb-4">Set up an automated monthly fee reminder (e.g. 1st of every month at 9:00 AM) that runs without manual clicks.</p>
-      <button @click="showModal = true" class="px-4 py-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-xl text-xs font-bold hover:bg-emerald-500/30 transition">
-        + Create First Schedule
-      </button>
-    </div>
-    {% endfor %}
-  </div>
-
-  <!-- Create Modal -->
-  <div x-show="showModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" style="display: none;" @keydown.escape.window="showModal = false">
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl" @click.away="showModal = false">
-      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="font-bold text-lg text-white flex items-center gap-2">
-          <i data-lucide="calendar-plus" class="w-5 h-5 text-emerald-400"></i> New Recurring Schedule
-        </h3>
-        <button @click="showModal = false" class="text-slate-400 hover:text-white">
-          <i data-lucide="x" class="w-5 h-5"></i>
-        </button>
-      </div>
-
-      <form method="post" class="space-y-4">
-        {% csrf_token %}
-        <input type="hidden" name="action" value="create_schedule" />
-
-        <div>
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Schedule Title</label>
-          <input type="text" name="title" placeholder="e.g. Monthly Tuition Fee Reminder" required class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white" />
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Frequency</label>
-            <select name="frequency" x-model="freq" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
-              <option value="monthly">Monthly</option>
-              <option value="weekly">Weekly</option>
-              <option value="daily">Daily</option>
-            </select>
-          </div>
-          <div>
-            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Send Time</label>
-            <input type="time" name="time_of_day" value="09:00" required class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white font-mono" />
-          </div>
-        </div>
-
-        <div x-show="freq === 'monthly'">
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Day of Month (1 - 28)</label>
-          <input type="number" name="day_of_month" min="1" max="28" value="1" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white font-mono" />
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Target Group</label>
-          <select name="group_id" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
-            <option value="">All Registered Students</option>
-            {% for g in groups %}
-              <option value="{{ g.id }}">{{ g.name }}</option>
-            {% endfor %}
-          </select>
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Message Content</label>
-          <textarea name="message_template" rows="3" required placeholder="Dear Parent, monthly fee for {class_name} is due. Please settle before 10th." class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl p-3 text-xs text-slate-100 font-mono"></textarea>
-        </div>
-
-        <div class="pt-2 flex items-center justify-end gap-3 border-t border-slate-800">
-          <button type="button" @click="showModal = false" class="px-4 py-2 text-xs font-bold text-slate-400 hover:text-white">Cancel</button>
-          <button type="submit" class="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs transition shadow-lg shadow-emerald-500/20">
-            Save Schedule
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
-{% endblock %}
-```
-
-#### 4. `backend/core/templates/core/templates_list.html`
-Create **`backend/core/templates/core/templates_list.html`**:
-```html
-{% extends "core/base.html" %}
-{% block content %}
-<div class="space-y-6" x-data="{ showModal: false, title: '', category: 'general', content: '' }">
-  <!-- Header -->
-  <div class="flex items-center justify-between">
-    <div>
-      <h2 class="text-2xl font-bold tracking-tight">SMS Message Templates</h2>
-      <p class="text-sm text-slate-400">Reusable message templates for quick insertions across broadcasts and chats.</p>
-    </div>
-    <button @click="showModal = true" class="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-sm transition flex items-center gap-2 shadow-lg shadow-emerald-500/20">
-      <i data-lucide="plus" class="w-4 h-4"></i> New Template
-    </button>
-  </div>
-
-  <!-- Templates Grid -->
-  <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-    {% for t in templates %}
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 hover:border-slate-700 transition">
-      <div class="flex items-start justify-between">
-        <div>
-          <h3 class="font-bold text-white text-base">{{ t.title }}</h3>
-          <span class="text-[11px] font-semibold text-emerald-400 uppercase tracking-wider">{{ t.get_category_display }}</span>
-        </div>
-        <form method="post" class="inline" onsubmit="return confirm('Delete template?');">
-          {% csrf_token %}
-          <input type="hidden" name="action" value="delete_template" />
-          <input type="hidden" name="template_id" value="{{ t.id }}" />
-          <button type="submit" class="p-1.5 rounded-lg border border-rose-500/40 text-rose-400 hover:bg-rose-500/20 transition text-xs">
-            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-          </button>
-        </form>
-      </div>
-
-      <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs text-slate-200 font-mono whitespace-pre-wrap">
-        {{ t.content }}
-      </div>
-    </div>
-    {% empty %}
-    <div class="col-span-full py-16 text-center bg-slate-900 border border-dashed border-slate-800 rounded-2xl">
-      <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto mb-3 text-slate-500">
-        <i data-lucide="file-text" class="w-6 h-6"></i>
-      </div>
-      <h3 class="font-bold text-slate-300">No Reusable Templates</h3>
-      <p class="text-xs text-slate-500 max-w-sm mx-auto mt-1 mb-4">Create templates for quick 1-click insertions during broadcasts or direct replies.</p>
-      <button @click="showModal = true" class="px-4 py-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-xl text-xs font-bold hover:bg-emerald-500/30 transition">
-        + Create Template
-      </button>
-    </div>
-    {% endfor %}
-  </div>
-
-  <!-- Create Modal -->
-  <div x-show="showModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" style="display: none;" @keydown.escape.window="showModal = false">
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl" @click.away="showModal = false">
-      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="font-bold text-lg text-white flex items-center gap-2">
-          <i data-lucide="file-plus" class="w-5 h-5 text-emerald-400"></i> New SMS Template
-        </h3>
-        <button @click="showModal = false" class="text-slate-400 hover:text-white">
-          <i data-lucide="x" class="w-5 h-5"></i>
-        </button>
-      </div>
-
-      <form method="post" class="space-y-4">
-        {% csrf_token %}
-        <input type="hidden" name="action" value="create_template" />
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Template Title</label>
-            <input type="text" name="title" placeholder="e.g. Holiday Notice" required class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-white" />
-          </div>
-          <div>
-            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Category</label>
-            <select name="category" class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl px-3 py-2 text-sm text-slate-200">
-              <option value="general">General</option>
-              <option value="fees">Fee Reminder</option>
-              <option value="attendance">Attendance</option>
-              <option value="exam">Exam Results</option>
-              <option value="holiday">Holiday Notice</option>
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Message Content</label>
-          <textarea name="content" rows="4" required placeholder="Dear Parent, please be informed that class is cancelled tomorrow due to Poya Day." class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none rounded-xl p-3 text-xs text-slate-100 font-mono"></textarea>
-        </div>
-
-        <div class="pt-2 flex items-center justify-end gap-3 border-t border-slate-800">
-          <button type="button" @click="showModal = false" class="px-4 py-2 text-xs font-bold text-slate-400 hover:text-white">Cancel</button>
-          <button type="submit" class="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs transition shadow-lg shadow-emerald-500/20">
-            Save Template
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
-{% endblock %}
+```bash
+python manage.py makemigrations core
+python manage.py migrate
 ```
 
 ---
 
-### Step 7: Update Sidebar in `backend/core/templates/core/base.html`
-
-In **`backend/core/templates/core/base.html`**, update your `<nav>` links to include the new modules:
-
-```html
-      <!-- Nav Items -->
-      <nav class="p-3 space-y-1.5">
-        <a href="{% url 'dashboard' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'dashboard' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="zap" class="w-4 h-4"></i>
-          <span>Dashboard & Overview</span>
-        </a>
-
-        <a href="{% url 'analytics' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'analytics' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
-          <span>Analytics & Heatmap</span>
-        </a>
-
-        <a href="{% url 'attendance' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'attendance' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="scan-line" class="w-4 h-4"></i>
-          <span>Attendance Kiosk</span>
-        </a>
-
-        <a href="{% url 'inbox' %}" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if 'inbox' in request.resolver_match.url_name %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <div class="flex items-center gap-3">
-            <i data-lucide="message-square" class="w-4 h-4"></i>
-            <span>Inbox & 1-to-1 Chat</span>
-          </div>
-        </a>
-
-        <a href="{% url 'autoreply' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'autoreply' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="bot" class="w-4 h-4"></i>
-          <span>Auto-Reply Bot</span>
-        </a>
-
-        <a href="{% url 'schedules' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'schedules' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="calendar" class="w-4 h-4"></i>
-          <span>Recurring Schedules</span>
-        </a>
-
-        <a href="{% url 'campaigns' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'campaigns' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="send" class="w-4 h-4"></i>
-          <span>Composer & Queue</span>
-        </a>
-
-        <a href="{% url 'templates' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'templates' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="file-text" class="w-4 h-4"></i>
-          <span>Message Templates</span>
-        </a>
-
-        <a href="{% url 'students' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'students' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="users" class="w-4 h-4"></i>
-          <span>Student Directory</span>
-        </a>
-
-        <a href="{% url 'groups' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'groups' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="folder" class="w-4 h-4"></i>
-          <span>Classes & Groups</span>
-        </a>
-
-        <a href="{% url 'devices' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'devices' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
-          <i data-lucide="smartphone" class="w-4 h-4"></i>
-          <span>Android Gateway</span>
-        </a>
-      </nav>
-```
-
----
-
-### Step 8: Verify Everything
-
-Run Django system check:
-```powershell
-cd C:\student-messenger\backend
-venv\Scripts\python.exe manage.py check
-```
-
-Everything is now integrated and live across all routes:
-* **`/analytics/`**: Sri Lankan carrier donut chart & live 24h SMS volume.
-* **`/attendance/`**: High-speed barcode/index kiosk with immediate parent arrival SMS.
-* **`/schedules/`**: Recurring automated broadcast rules (monthly fee reminders).
-* **`/templates/`**: Canned reusable message templates.
+### What You Now Have
+1. **Exam Marks & Report Cards (`/exams/`):**
+   - Upload any `.csv` or `.xlsx` marks sheet.
+   - Live template rendering automatically replaces `{Math}`, `{Science}`, `{Total}`, `{Rank}`, etc.
+   - 1-Click bulk dispatch with SIM auto-routing.
+2. **Monthly Fee Management & Instant SMS Receipts (`/fees/`):**
+   - Instant student lookup & payment entry with auto-generated receipt numbers (`REC-2026-0001`).
+   - Dispatches Priority-1 SMS receipt straight to the parent's phone.
+   - Live Monthly Ledger showing Paid vs Unpaid breakdown with a 1-Click **Send Due Fee Reminders** button.

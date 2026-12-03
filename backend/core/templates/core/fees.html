@@ -1,0 +1,206 @@
+
+{% extends "core/base.html" %}
+{% block content %}
+<div class="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+  <div>
+    <h2 class="text-2xl font-bold text-white flex items-center gap-2">
+      <i data-lucide="credit-card" class="w-7 h-7 text-emerald-400"></i>
+      Monthly Fee Management & Instant SMS Receipts
+    </h2>
+    <p class="text-sm text-slate-400 mt-1">Record student fee collections, send instant parent SMS receipts, and broadcast 1-click due reminders.</p>
+  </div>
+</div>
+
+<!-- Stats Row -->
+<div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+    <div>
+      <p class="text-xs text-slate-400 font-medium uppercase">Total Collected ({{ selected_month }})</p>
+      <h3 class="text-2xl font-bold text-emerald-400 mt-1">Rs. {{ total_collected|floatformat:2 }}</h3>
+    </div>
+    <div class="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-emerald-400">
+      <i data-lucide="banknote" class="w-6 h-6"></i>
+    </div>
+  </div>
+
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+    <div>
+      <p class="text-xs text-slate-400 font-medium uppercase">Paid Students</p>
+      <h3 class="text-2xl font-bold text-white mt-1">{{ paid_count }}</h3>
+    </div>
+    <div class="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg text-blue-400">
+      <i data-lucide="check-circle-2" class="w-6 h-6"></i>
+    </div>
+  </div>
+
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+    <div>
+      <p class="text-xs text-slate-400 font-medium uppercase">Pending Due Count</p>
+      <h3 class="text-2xl font-bold text-amber-400 mt-1">{{ unpaid_count }}</h3>
+    </div>
+    <div class="p-3 bg-amber-500/10 border border-amber-500/20 rounded-lg text-amber-400">
+      <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+    </div>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+  <!-- Record Payment Form -->
+  <div class="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+    <h3 class="text-sm font-bold text-white flex items-center gap-2">
+      <i data-lucide="receipt" class="w-4 h-4 text-emerald-400"></i>
+      Record Fee Payment
+    </h3>
+
+    <form method="post" class="space-y-3">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="record_payment" />
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Student (ID / Phone / Name) *</label>
+        <input type="text" name="scan_input" placeholder="Scan barcode, ID or phone..." class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" required autofocus />
+      </div>
+
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Amount (Rs.) *</label>
+          <input type="number" name="amount" placeholder="3500" step="50" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" required />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Month *</label>
+          <input type="text" name="month" value="{{ selected_month }}" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" required />
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Payment Method</label>
+        <select name="payment_method" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500">
+          <option value="Cash">Cash</option>
+          <option value="Bank Transfer">Bank Transfer</option>
+          <option value="Online">Online / Card</option>
+        </select>
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Note (Optional)</label>
+        <input type="text" name="note" placeholder="e.g. Physics Theory + Paper Class" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" />
+      </div>
+
+      <div class="flex items-center gap-2 pt-1">
+        <input type="checkbox" name="send_sms" id="send_receipt_sms" value="1" checked class="rounded bg-slate-950 border-slate-800 text-emerald-500 focus:ring-0" />
+        <label for="send_receipt_sms" class="text-xs text-slate-200 cursor-pointer">Dispatch Instant SMS Receipt to Parent</label>
+      </div>
+
+      <button type="submit" class="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs flex items-center justify-center gap-2 transition">
+        <i data-lucide="check" class="w-4 h-4"></i>
+        Save & Issue Receipt
+      </button>
+    </form>
+  </div>
+
+  <!-- Due Reminder Broadcaster & Filter -->
+  <div class="lg:col-span-2 space-y-4">
+    <!-- Filter & 1-Click Reminder Row -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i data-lucide="bell" class="w-4 h-4 text-amber-400"></i>
+          1-Click Due Fee Reminders
+        </h3>
+
+        <!-- Month / Class Filter -->
+        <form method="get" class="flex items-center gap-2">
+          <input type="text" name="month" value="{{ selected_month }}" placeholder="Month" class="w-32 bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-xs text-white" />
+          <select name="class_name" class="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-xs text-white">
+            <option value="">All Classes</option>
+            {% for c in classes %}
+              <option value="{{ c }}" {% if selected_class == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded transition">Filter</button>
+        </form>
+      </div>
+
+      <form method="post" class="space-y-3">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="broadcast_fee_reminders" />
+        <input type="hidden" name="target_month" value="{{ selected_month }}" />
+        <input type="hidden" name="target_class" value="{{ selected_class }}" />
+
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Reminder Message to All {{ unpaid_count }} Unpaid Students</label>
+          <textarea name="reminder_template" rows="2" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:border-emerald-500" required>Dear Parent, this is a gentle reminder that monthly class fees for {name} ({class_name}) for {month} are now due. Thank you!</textarea>
+        </div>
+
+        <button type="submit" onclick="return confirm('Send due fee reminder SMS to all {{ unpaid_count }} unpaid students for {{ selected_month }}?');" class="py-2 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-2 transition" {% if unpaid_count == 0 %}disabled{% endif %}>
+          <i data-lucide="send" class="w-4 h-4"></i>
+          Send Reminder SMS to {{ unpaid_count }} Unpaid Parents
+        </button>
+      </form>
+    </div>
+
+    <!-- Receipts Ledger Table -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <h3 class="text-sm font-bold text-white flex items-center gap-2">
+        <i data-lucide="list" class="w-4 h-4 text-emerald-400"></i>
+        Fee Receipts Ledger ({{ selected_month }})
+      </h3>
+
+      <div class="overflow-x-auto max-h-80 scrollbar-thin">
+        <table class="w-full text-left text-xs">
+          <thead class="text-slate-400 uppercase bg-slate-950/60 sticky top-0">
+            <tr>
+              <th class="px-3 py-2">Receipt #</th>
+              <th class="px-3 py-2">Student</th>
+              <th class="px-3 py-2">Amount</th>
+              <th class="px-3 py-2">Date / Method</th>
+              <th class="px-3 py-2">SMS Receipt</th>
+              <th class="px-3 py-2 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800/50">
+            {% for p in payments %}
+              <tr class="hover:bg-slate-800/20 text-slate-300">
+                <td class="px-3 py-2.5 font-mono font-bold text-emerald-400">{{ p.receipt_number }}</td>
+                <td class="px-3 py-2.5">
+                  <div class="text-white font-medium">{{ p.student.full_name }}</div>
+                  <div class="text-[11px] text-slate-400">{{ p.class_name|default:"General" }} &bull; {{ p.student.phone_e164 }}</div>
+                </td>
+                <td class="px-3 py-2.5 font-bold text-white">Rs. {{ p.amount|floatformat:2 }}</td>
+                <td class="px-3 py-2.5">
+                  <div>{{ p.payment_date|date:"M d, H:i" }}</div>
+                  <div class="text-[11px] text-slate-400">{{ p.payment_method }}</div>
+                </td>
+                <td class="px-3 py-2.5">
+                  {% if p.sms_job %}
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold {% if p.sms_job.status == 'delivered' %}bg-emerald-500/10 text-emerald-400 border border-emerald-500/20{% elif p.sms_job.status == 'failed' %}bg-red-500/10 text-red-400 border border-red-500/20{% else %}bg-amber-500/10 text-amber-400 border border-amber-500/20{% endif %}">
+                      {{ p.sms_job.status|title }}
+                    </span>
+                  {% else %}
+                    <span class="text-slate-500 text-[11px]">No SMS</span>
+                  {% endif %}
+                </td>
+                <td class="px-3 py-2.5 text-right">
+                  <form method="post" onsubmit="return confirm('Delete receipt {{ p.receipt_number }}?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="delete_payment" />
+                    <input type="hidden" name="payment_id" value="{{ p.id }}" />
+                    <button type="submit" class="p-1 text-slate-500 hover:text-red-400 transition" title="Delete Receipt">
+                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    </button>
+                  </form>
+                </td>
+              </tr>
+            {% empty %}
+              <tr>
+                <td colspan="6" class="px-3 py-6 text-center text-slate-500">No payment receipts recorded for {{ selected_month }}.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+

@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -51,7 +50,7 @@
   <aside :class="drawerOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'"
          class="fixed md:static inset-y-0 left-0 z-40 w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between transition-transform duration-300 ease-in-out shrink-0">
     
-    <div>
+    <div class="overflow-y-auto">
       <!-- Brand Logo -->
       <div class="p-5 flex items-center justify-between border-b border-slate-800/80">
         <div class="flex items-center gap-3">
@@ -69,9 +68,7 @@
       </div>
 
       <!-- Nav Items -->
-   
-      <!-- Nav Items -->
-      <nav class="p-3 space-y-1.5">
+      <nav class="p-3 space-y-1">
         <a href="{% url 'dashboard' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'dashboard' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
           <i data-lucide="zap" class="w-4 h-4"></i>
           <span>Dashboard & Overview</span>
@@ -85,6 +82,18 @@
         <a href="{% url 'attendance' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'attendance' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
           <i data-lucide="scan-line" class="w-4 h-4"></i>
           <span>Attendance Kiosk</span>
+        </a>
+
+        <!-- Feature 1: Exam Marks & Reports -->
+        <a href="{% url 'exams' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'exams' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="graduation-cap" class="w-4 h-4"></i>
+          <span>Exams & Report Cards</span>
+        </a>
+
+        <!-- Feature 2: Fees & Instant Receipts -->
+        <a href="{% url 'fees' %}" class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if request.resolver_match.url_name == 'fees' %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
+          <i data-lucide="credit-card" class="w-4 h-4"></i>
+          <span>Fee Management & Receipts</span>
         </a>
 
         <a href="{% url 'inbox' %}" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition {% if 'inbox' in request.resolver_match.url_name %}bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}">
@@ -129,8 +138,6 @@
           <span>Android Gateway</span>
         </a>
       </nav>
-
-
     </div>
 
     <!-- Bottom Operator & Server Info -->
@@ -233,4 +240,3 @@
   </script>
 </body>
 </html>
-

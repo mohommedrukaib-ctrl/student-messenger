@@ -8,7 +8,7 @@ from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.db.models import Q, Count, Max
+from django.db.models import Q, Count, Max, Sum
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
@@ -24,6 +24,9 @@ from .models import (
     AutoReplyRule,
     AttendanceRecord,
     RecurringSchedule,
+    Exam,
+    ExamRecord,
+    FeePayment,
 )
 
 from .utils import (
@@ -101,7 +104,6 @@ def analytics_view(request):
         c = detect_sri_lankan_carrier(s.phone_e164).get('name', 'Other')
         carrier_counts[c] = carrier_counts.get(c, 0) + 1
 
-    # Hourly Throughput past 24 hours
     now = timezone.now()
     since_24h = now - timedelta(hours=24)
     recent_jobs = SendingJob.objects.filter(created_at__gte=since_24h)
@@ -818,3 +820,322 @@ def devices_view(request):
         "pairing_secret": "SM-2025",
     }
     return render(request, "core/devices.html", context)
+
+
+# ---------------------------------------------------------------------------
+# Feature 1: Exam Marks & Report Card Broadcaster View
+# ---------------------------------------------------------------------------
+@login_required
+def exams_view(request):
+    if request.method == 'POST':
+        action = request.POST.get('action')
+
+        if action == 'upload_exam_marks':
+            exam_title = request.POST.get('exam_title', '').strip() or f"Exam - {timezone.now().strftime('%b %d')}"
+            class_name = request.POST.get('class_name', '').strip()
+            message_template = request.POST.get('message_template', '').strip()
+            sim_slot = int(request.POST.get('sim_slot', 0))
+            sheet_file = request.FILES.get('sheet_file')
+
+            if not sheet_file or not message_template:
+                messages.error(request, "Please provide an Excel/CSV file and message template.")
+                return redirect('exams')
+
+            rows = parse_tabular_file(sheet_file)
+            if not rows:
+                messages.error(request, "Uploaded file has no data rows.")
+                return redirect('exams')
+
+            with transaction.atomic():
+                exam = Exam.objects.create(
+                    title=exam_title,
+                    class_name=class_name,
+                    exam_date=timezone.now().date(),
+                )
+
+                campaign = Campaign.objects.create(
+                    title=f"[Report Card] {exam.title}",
+                    message_template=message_template,
+                    status='running',
+                    sim_slot=sim_slot,
+                )
+
+                jobs_to_create = []
+                records_to_create = []
+
+                for row in rows:
+                    raw_phone = row.get('phone') or row.get('mobile') or row.get('phone_number') or ''
+                    idx_num = row.get('index_number') or row.get('index') or row.get('id') or ''
+                    st_name = row.get('student_name') or row.get('full_name') or row.get('name') or 'Student'
+
+                    student_obj = None
+                    phone_norm = normalize_sri_lankan_phone(raw_phone)
+
+                    if idx_num:
+                        student_obj = Student.objects.filter(index_number__iexact=idx_num).first()
+                    if not student_obj and phone_norm:
+                        student_obj = Student.objects.filter(phone_e164=phone_norm).first()
+
+                    if student_obj and not phone_norm:
+                        phone_norm = student_obj.phone_e164
+
+                    if not phone_norm:
+                        continue
+
+                    # Dynamic payload for all subject scores
+                    marks_payload = {k: v for k, v in row.items()}
+                    total_score = row.get('total') or row.get('Total') or ''
+                    rank_val = row.get('rank') or row.get('Rank') or ''
+                    grade_val = row.get('grade') or row.get('Grade') or ''
+
+                    rendered = render_personalized_message(
+                        message_template,
+                        student_or_name=student_obj or st_name,
+                        class_name=class_name,
+                        custom_payload=marks_payload
+                    )
+
+                    job = SendingJob(
+                        campaign=campaign,
+                        student=student_obj,
+                        phone_number=phone_norm,
+                        rendered_message=rendered,
+                        custom_payload=marks_payload,
+                        status='pending',
+                        priority=10,
+                    )
+                    jobs_to_create.append(job)
+
+                    record = ExamRecord(
+                        exam=exam,
+                        student=student_obj,
+                        index_number=idx_num or (student_obj.index_number if student_obj else ''),
+                        student_name=st_name or (student_obj.full_name if student_obj else 'Student'),
+                        phone_number=phone_norm,
+                        marks_json=marks_payload,
+                        total=total_score,
+                        rank=rank_val,
+                        grade=grade_val,
+                    )
+                    records_to_create.append(record)
+
+                if jobs_to_create:
+                    created_jobs = SendingJob.objects.bulk_create(jobs_to_create)
+                    for idx, r in enumerate(records_to_create):
+                        r.sms_job = created_jobs[idx]
+                    ExamRecord.objects.bulk_create(records_to_create)
+
+                    campaign.total_recipients = len(created_jobs)
+                    campaign.save(update_fields=['total_recipients'])
+
+                    messages.success(request, f"Exam '{exam.title}' published! {len(created_jobs)} personalized report cards queued for SMS delivery.")
+                else:
+                    exam.delete()
+                    campaign.delete()
+                    messages.error(request, "No valid phone numbers found in the uploaded file.")
+
+            return redirect('exams')
+
+        elif action == 'delete_exam':
+            Exam.objects.filter(id=request.POST.get('exam_id')).delete()
+            messages.success(request, "Exam report card history removed.")
+            return redirect('exams')
+
+    exams = Exam.objects.prefetch_related('records').all()
+    classes = Student.objects.exclude(class_name='').values_list('class_name', flat=True).distinct()
+    devices = Device.objects.all()
+
+    return render(request, 'core/exams.html', {
+        'exams': exams,
+        'classes': classes,
+        'devices': devices,
+        'local_ip': get_local_lan_ip(),
+    })
+
+
+@login_required
+def export_exam_sample_csv(request):
+    response = HttpResponse(content_type='text/csv')
+    response['Content-Disposition'] = 'attachment; filename="exam_marks_template.csv"'
+    writer = csv.writer(response)
+    writer.writerow(['index_number', 'student_name', 'phone', 'Math', 'Science', 'English', 'Total', 'Rank', 'Grade'])
+    writer.writerow(['ST-101', 'Kasun Perera', '0771234567', '85', '92', '78', '255', '1', 'A'])
+    writer.writerow(['ST-102', 'Nisansala Silva', '0712345678', '74', '80', '88', '242', '2', 'A'])
+    writer.writerow(['ST-103', 'Chamara Fernando', '0789876543', '65', '58', '70', '193', '3', 'B'])
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Feature 2: Monthly Fee Management & Receipt Views
+# ---------------------------------------------------------------------------
+@login_required
+def fees_view(request):
+    current_month = timezone.now().strftime("%B %Y")
+    selected_month = request.GET.get('month', current_month).strip()
+    selected_class = request.GET.get('class_name', '').strip()
+
+    if request.method == 'POST':
+        action = request.POST.get('action')
+
+        if action == 'record_payment':
+            scan_input = request.POST.get('scan_input', '').strip()
+            amount_str = request.POST.get('amount', '0').strip()
+            month_paid = request.POST.get('month', current_month).strip()
+            payment_method = request.POST.get('payment_method', 'Cash').strip()
+            note = request.POST.get('note', '').strip()
+            send_sms = request.POST.get('send_sms') == '1'
+            custom_template = request.POST.get('custom_message', '').strip()
+
+            if not scan_input:
+                messages.error(request, "Please enter Student ID, Name, or Phone.")
+                return redirect('fees')
+
+            norm_phone = normalize_sri_lankan_phone(scan_input)
+            student = Student.objects.filter(
+                Q(index_number__iexact=scan_input) |
+                Q(phone_e164=norm_phone if norm_phone else 'none') |
+                Q(full_name__iexact=scan_input)
+            ).first()
+
+            if not student:
+                messages.error(request, f"Student '{scan_input}' not found.")
+                return redirect('fees')
+
+            try:
+                amount = float(amount_str)
+            except ValueError:
+                amount = 0.00
+
+            year = timezone.now().strftime("%Y")
+            count = FeePayment.objects.filter(created_at__year=timezone.now().year).count() + 1
+            receipt_no = f"REC-{year}-{count:04d}"
+
+            payment = FeePayment.objects.create(
+                student=student,
+                receipt_number=receipt_no,
+                amount=amount,
+                month=month_paid,
+                class_name=student.class_name,
+                payment_method=payment_method,
+                note=note,
+            )
+
+            if send_sms and student.phone_e164 and not student.is_opted_out:
+                template = custom_template or (
+                    "Payment Received: Rs. {amount} for {name} ({class_name}) - {month}. Receipt #{receipt_no}. Thank you!"
+                )
+                text = render_personalized_message(
+                    template,
+                    student_or_name=student,
+                    class_name=student.class_name,
+                    custom_payload={
+                        'amount': f"{amount:,.2f}",
+                        'month': month_paid,
+                        'receipt_no': receipt_no,
+                    }
+                )
+                carrier_info = detect_sri_lankan_carrier(student.phone_e164)
+                sms_job = SendingJob.objects.create(
+                    campaign=None,
+                    student=student,
+                    phone_number=student.phone_e164,
+                    rendered_message=text,
+                    assigned_sim_slot=carrier_info.get('recommended_sim', 1),
+                    status='pending',
+                    priority=1,  # Receipt top priority
+                )
+                payment.sms_job = sms_job
+                payment.save(update_fields=['sms_job'])
+
+            messages.success(request, f"Fee payment recorded! Receipt #{receipt_no} for {student.full_name} (Rs. {amount:,.2f}).")
+            return redirect('fees')
+
+        elif action == 'broadcast_fee_reminders':
+            target_month = request.POST.get('target_month', current_month).strip()
+            target_class = request.POST.get('target_class', '').strip()
+            reminder_template = request.POST.get('reminder_template', '').strip()
+            sim_slot = int(request.POST.get('sim_slot', 0))
+
+            if not reminder_template:
+                messages.error(request, "Reminder message cannot be empty.")
+                return redirect('fees')
+
+            paid_student_ids = FeePayment.objects.filter(month=target_month).values_list('student_id', flat=True)
+            unpaid_students = Student.objects.filter(is_active=True, is_opted_out=False).exclude(id__in=paid_student_ids)
+
+            if target_class:
+                unpaid_students = unpaid_students.filter(class_name__iexact=target_class)
+
+            if not unpaid_students.exists():
+                messages.info(request, f"All students have already paid for {target_month}!")
+                return redirect('fees')
+
+            with transaction.atomic():
+                campaign = Campaign.objects.create(
+                    title=f"[Fee Due Reminder] {target_month} - {target_class or 'All Classes'}",
+                    message_template=reminder_template,
+                    status='running',
+                    sim_slot=sim_slot,
+                )
+
+                jobs = []
+                for s in unpaid_students:
+                    rendered = render_personalized_message(
+                        reminder_template,
+                        student_or_name=s,
+                        class_name=s.class_name,
+                        custom_payload={'month': target_month}
+                    )
+                    jobs.append(
+                        SendingJob(
+                            campaign=campaign,
+                            student=s,
+                            phone_number=s.phone_e164,
+                            rendered_message=rendered,
+                            status='pending',
+                            priority=10,
+                        )
+                    )
+
+                SendingJob.objects.bulk_create(jobs)
+                campaign.total_recipients = len(jobs)
+                campaign.save(update_fields=['total_recipients'])
+
+                messages.success(request, f"Dispatched fee due reminders to {len(jobs)} unpaid students for {target_month}!")
+            return redirect('fees')
+
+        elif action == 'delete_payment':
+            FeePayment.objects.filter(id=request.POST.get('payment_id')).delete()
+            messages.success(request, "Payment receipt removed.")
+            return redirect('fees')
+
+    payments = FeePayment.objects.select_related('student', 'sms_job').filter(month=selected_month)
+    if selected_class:
+        payments = payments.filter(class_name__iexact=selected_class)
+
+    total_collected = payments.aggregate(Sum('amount'))['amount__sum'] or 0.00
+    paid_count = payments.values('student_id').distinct().count()
+
+    all_students_qs = Student.objects.filter(is_active=True)
+    if selected_class:
+        all_students_qs = all_students_qs.filter(class_name__iexact=selected_class)
+
+    total_target_students = all_students_qs.count()
+    unpaid_count = max(0, total_target_students - paid_count)
+
+    classes = Student.objects.exclude(class_name='').values_list('class_name', flat=True).distinct()
+    devices = Device.objects.all()
+
+    return render(request, 'core/fees.html', {
+        'payments': payments,
+        'current_month': current_month,
+        'selected_month': selected_month,
+        'selected_class': selected_class,
+        'total_collected': total_collected,
+        'paid_count': paid_count,
+        'unpaid_count': unpaid_count,
+        'classes': classes,
+        'devices': devices,
+        'local_ip': get_local_lan_ip(),
+    })
+

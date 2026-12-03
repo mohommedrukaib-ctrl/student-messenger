@@ -131,7 +131,7 @@ class SendingJob(models.Model):
     custom_payload = models.JSONField(default=dict, blank=True)
     assigned_sim_slot = models.IntegerField(default=1)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', db_index=True)
-    priority = models.IntegerField(default=10, db_index=True)  # 1 = Instant/Attendance/AutoReply, 5 = Direct SMS, 10 = Broadcast
+    priority = models.IntegerField(default=10, db_index=True)  # 1 = Instant/Receipts/Attendance, 5 = Direct, 10 = Broadcast
     retry_count = models.IntegerField(default=0)
     error_message = models.TextField(blank=True, default='')
     claimed_at = models.DateTimeField(null=True, blank=True)
@@ -267,3 +267,64 @@ class RecurringSchedule(models.Model):
 
     def __str__(self):
         return f"{self.title} [{self.frequency}]"
+
+
+# ---------------------------------------------------------------------------
+# Feature 1: Exam & Marks Broadcaster Models
+# ---------------------------------------------------------------------------
+class Exam(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=150, help_text="e.g. 2026 Term 1 Physics Exam")
+    class_name = models.CharField(max_length=100, blank=True, default='')
+    exam_date = models.DateField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-exam_date', '-created_at']
+
+    def __str__(self):
+        return f"{self.title} ({self.class_name or 'General'})"
+
+
+class ExamRecord(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    exam = models.ForeignKey(Exam, on_delete=models.CASCADE, related_name='records')
+    student = models.ForeignKey(Student, on_delete=models.SET_NULL, null=True, blank=True, related_name='exam_records')
+    index_number = models.CharField(max_length=50, blank=True, default='')
+    student_name = models.CharField(max_length=150)
+    phone_number = models.CharField(max_length=20)
+    marks_json = models.JSONField(default=dict, blank=True)
+    total = models.CharField(max_length=50, blank=True, default='')
+    rank = models.CharField(max_length=50, blank=True, default='')
+    grade = models.CharField(max_length=20, blank=True, default='')
+    sms_job = models.ForeignKey(SendingJob, on_delete=models.SET_NULL, null=True, blank=True, related_name='exam_entry')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['rank', 'student_name']
+
+    def __str__(self):
+        return f"{self.student_name} - {self.exam.title} (Rank: {self.rank or 'N/A'})"
+
+
+# ---------------------------------------------------------------------------
+# Feature 2: Monthly Fee Management & Receipt Models
+# ---------------------------------------------------------------------------
+class FeePayment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='fee_payments')
+    receipt_number = models.CharField(max_length=50, unique=True, db_index=True)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    month = models.CharField(max_length=50, help_text="e.g. May 2026", db_index=True)
+    class_name = models.CharField(max_length=100, blank=True, default='')
+    payment_method = models.CharField(max_length=30, default='Cash')
+    note = models.TextField(blank=True, default='')
+    payment_date = models.DateTimeField(default=timezone.now, db_index=True)
+    sms_job = models.ForeignKey(SendingJob, on_delete=models.SET_NULL, null=True, blank=True, related_name='fee_receipt')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-payment_date']
+
+    def __str__(self):
+        return f"Receipt #{self.receipt_number} - {self.student.full_name} (Rs. {self.amount})"

@@ -1,0 +1,143 @@
+
+{% extends "core/base.html" %}
+{% block content %}
+<div class="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+  <div>
+    <h2 class="text-2xl font-bold text-white flex items-center gap-2">
+      <i data-lucide="award" class="w-7 h-7 text-emerald-400"></i>
+      Exam Marks & Report Card SMS Broadcaster
+    </h2>
+    <p class="text-sm text-slate-400 mt-1">Upload marks sheets (Excel/CSV) and broadcast personalized result cards to parents in 1 click.</p>
+  </div>
+  <div class="flex items-center gap-2">
+    <a href="{% url 'export_exam_sample_csv' %}" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold rounded-lg flex items-center gap-2 transition">
+      <i data-lucide="download" class="w-4 h-4 text-emerald-400"></i>
+      Download Sample CSV Sheet
+    </a>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+  <!-- Upload & Broadcaster Card -->
+  <div class="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+    <h3 class="text-sm font-bold text-white flex items-center gap-2">
+      <i data-lucide="file-spreadsheet" class="w-4 h-4 text-emerald-400"></i>
+      1. Upload & Broadcast Marks
+    </h3>
+
+    <form method="post" enctype="multipart/form-data" class="space-y-3">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="upload_exam_marks" />
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Exam Title *</label>
+        <input type="text" name="exam_title" placeholder="e.g. 2026 Term 1 Physics Exam" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" required />
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Class / Batch</label>
+        <input type="text" name="class_name" placeholder="e.g. Grade 11-A" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Upload Marks Sheet (.csv or .xlsx) *</label>
+        <input type="file" name="sheet_file" accept=".csv,.xlsx" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:bg-emerald-500/10 file:text-emerald-400 cursor-pointer" required />
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Report Card SMS Template *</label>
+        <textarea name="message_template" rows="4" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:border-emerald-500" required>Dear Parent, {name}'s Term 1 Exam Results: Math: {Math}, Science: {Science}, English: {English}, Total: {Total}, Rank: {Rank}, Grade: {Grade}. Principal.</textarea>
+        <p class="text-[11px] text-slate-500 mt-1">Variables auto-replace any column in your sheet: <code class="text-emerald-400">{name}</code>, <code class="text-emerald-400">{Math}</code>, <code class="text-emerald-400">{Rank}</code>, etc.</p>
+      </div>
+
+      <div>
+        <label class="block text-xs font-medium text-slate-300 mb-1">Sender SIM Slot</label>
+        <select name="sim_slot" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500">
+          <option value="0">Smart Auto-Route (Dialog -> SIM1, Mobitel -> SIM2)</option>
+          <option value="1">Force SIM 1</option>
+          <option value="2">Force SIM 2</option>
+        </select>
+      </div>
+
+      <button type="submit" class="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs flex items-center justify-center gap-2 transition">
+        <i data-lucide="send" class="w-4 h-4"></i>
+        Publish & Send Report Cards
+      </button>
+    </form>
+  </div>
+
+  <!-- Exam History & Student Results -->
+  <div class="lg:col-span-2 space-y-4">
+    <h3 class="text-sm font-bold text-white flex items-center gap-2">
+      <i data-lucide="history" class="w-4 h-4 text-emerald-400"></i>
+      Exam History & Dispatched Results
+    </h3>
+
+    {% for exam in exams %}
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
+          <div>
+            <h4 class="text-base font-bold text-white flex items-center gap-2">
+              {{ exam.title }}
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">{{ exam.class_name|default:"General" }}</span>
+            </h4>
+            <p class="text-xs text-slate-400 mt-0.5">{{ exam.exam_date|date:"M d, Y" }} &bull; {{ exam.records.count }} Student Cards</p>
+          </div>
+          <form method="post" onsubmit="return confirm('Delete this exam and all its marks records?');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="delete_exam" />
+            <input type="hidden" name="exam_id" value="{{ exam.id }}" />
+            <button type="submit" class="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded transition" title="Delete Exam">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+          </form>
+        </div>
+
+        <div class="overflow-x-auto max-h-60 scrollbar-thin">
+          <table class="w-full text-left text-xs">
+            <thead class="text-slate-400 uppercase bg-slate-950/60 sticky top-0">
+              <tr>
+                <th class="px-3 py-2">Rank</th>
+                <th class="px-3 py-2">Student</th>
+                <th class="px-3 py-2">Phone</th>
+                <th class="px-3 py-2">Total / Grade</th>
+                <th class="px-3 py-2 text-right">SMS Status</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/50">
+              {% for r in exam.records.all %}
+                <tr class="hover:bg-slate-800/20 text-slate-300">
+                  <td class="px-3 py-2 font-bold text-emerald-400">{{ r.rank|default:"-" }}</td>
+                  <td class="px-3 py-2 text-white font-medium">{{ r.student_name }}</td>
+                  <td class="px-3 py-2 font-mono text-slate-400">{{ r.phone_number }}</td>
+                  <td class="px-3 py-2">{{ r.total|default:"-" }} {% if r.grade %}({{ r.grade }}){% endif %}</td>
+                  <td class="px-3 py-2 text-right">
+                    {% if r.sms_job %}
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold {% if r.sms_job.status == 'delivered' %}bg-emerald-500/10 text-emerald-400 border border-emerald-500/20{% elif r.sms_job.status == 'failed' %}bg-red-500/10 text-red-400 border border-red-500/20{% else %}bg-amber-500/10 text-amber-400 border border-amber-500/20{% endif %}">
+                        {{ r.sms_job.status|title }}
+                      </span>
+                    {% else %}
+                      <span class="text-slate-500 text-[11px]">No SMS</span>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% empty %}
+                <tr>
+                  <td colspan="5" class="px-3 py-4 text-center text-slate-500">No student records attached to this exam.</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    {% empty %}
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-10 text-center">
+        <i data-lucide="award" class="w-12 h-12 text-slate-600 mx-auto mb-3"></i>
+        <h3 class="text-lg font-bold text-white">No Exam Reports Yet</h3>
+        <p class="text-slate-400 text-sm mt-1 max-w-md mx-auto">Upload an Excel/CSV marks sheet using the form to publish your first exam report card broadcast.</p>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}
+
