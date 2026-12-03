@@ -5,3 +5,6 @@ dj-database-url>=2.2.0
 python-dotenv>=1.0.1
 whitenoise>=6.7.0
 gunicorn>=22.0.0
+openpyxl>=3.1.2
+qrcode>=7.4.2
+pillow>=10.2.0

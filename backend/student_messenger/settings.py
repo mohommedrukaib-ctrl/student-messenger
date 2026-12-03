@@ -7,26 +7,72 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret-key-change-me')
-DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 'yes')
-ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', '*').split(',')]
-# Authentication Redirects
+# -----------------------------------------------------------------------------
+# CORE SECURITY & ENVIRONMENT
+# -----------------------------------------------------------------------------
+SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-dev-key-change-in-production')
+DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 'yes')
+
+# Host parsing
+_raw_hosts = os.getenv('ALLOWED_HOSTS', '*')
+ALLOWED_HOSTS = [h.strip() for h in _raw_hosts.split(',') if h.strip()]
+
+# -----------------------------------------------------------------------------
+# AUTHENTICATION & SESSION SECURITY
+# -----------------------------------------------------------------------------
 LOGIN_URL = 'login'
 LOGIN_REDIRECT_URL = 'dashboard'
 LOGOUT_REDIRECT_URL = 'login'
 
-# Session Security
+# Persistent Login with Security Constraints
 SESSION_COOKIE_AGE = 86400 * 7  # 7 Days persistent login
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
+SESSION_COOKIE_HTTPONLY = True  # Prevents JS/XSS scripts from stealing session tokens
+CSRF_COOKIE_HTTPONLY = False   # Set to False so HTMX can read csrftoken cookie
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
 
-
+# -----------------------------------------------------------------------------
+# CSRF & TRUSTED ORIGINS
+# -----------------------------------------------------------------------------
 CSRF_TRUSTED_ORIGINS = [
     'http://localhost:8000',
     'http://127.0.0.1:8000',
     'https://*.trycloudflare.com',
     'https://*.ngrok-free.app',
+    'https://*.onrender.com',
 ]
 
+# Allow adding custom domains dynamically via .env (comma-separated)
+_extra_origins = os.getenv('CSRF_TRUSTED_ORIGINS', '')
+if _extra_origins:
+    CSRF_TRUSTED_ORIGINS.extend([o.strip() for o in _extra_origins.split(',') if o.strip()])
+
+# -----------------------------------------------------------------------------
+# PRODUCTION SSL / TLS ENFORCEMENT & HARDENING (ACTIVE WHEN DEBUG = False)
+# -----------------------------------------------------------------------------
+if not DEBUG:
+    # Tell Django it's behind a secure reverse proxy (Cloudflare, Render, Nginx, etc.)
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SECURE_SSL_REDIRECT = True
+    
+    # Encrypted cookie transmission only
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    
+    # Browser defenses
+    SECURE_BROWSER_XSS_FILTER = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    X_FRAME_OPTIONS = 'DENY'
+    
+    # HTTP Strict Transport Security (HSTS) - 1 Year
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+
+# -----------------------------------------------------------------------------
+# APPS & MIDDLEWARE
+# -----------------------------------------------------------------------------
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -39,7 +85,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
-    'whitenoise.middleware.WhiteNoiseMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',  # High-performance static assets
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -68,7 +114,9 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'student_messenger.wsgi.application'
 
-# DUAL-MODE POSTGRESQL CONFIGURATION (LOCAL POSTGRES, SUPABASE POSTGRES, OR SQLITE FALLBACK)
+# -----------------------------------------------------------------------------
+# DATABASE CONFIGURATION (SUPABASE CLOUD / LOCAL POSTGRES / SQLITE)
+# -----------------------------------------------------------------------------
 DB_MODE = os.getenv('DB_MODE', 'local').lower()
 
 if DB_MODE == 'supabase':
@@ -99,13 +147,23 @@ else:
         }
     }
 
+# -----------------------------------------------------------------------------
+# INTERNATIONALIZATION & TIMEZONE
+# -----------------------------------------------------------------------------
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'Asia/Colombo'
 USE_I18N = True
 USE_TZ = True
 
+# -----------------------------------------------------------------------------
+# STATIC FILES (WHITENOISE OPTIMIZED STORAGE)
+# -----------------------------------------------------------------------------
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
+# -----------------------------------------------------------------------------
+# HARDWARE GATEWAY SECURITY
+# -----------------------------------------------------------------------------
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 DEVICE_PAIRING_SECRET = os.getenv('DEVICE_PAIRING_SECRET', 'SM-2025')
